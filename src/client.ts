@@ -1,0 +1,785 @@
+import { ValidPayError } from './errors';
+import {
+  buildKeyMap,
+  combineKeyShares,
+  computeCommitmentHash,
+  decrypt,
+  decryptFields,
+  encrypt,
+  encryptFields,
+  generateKey,
+  splitKey,
+} from './crypto';
+import { computeTimeLockStatus, validateTimeLock } from './timelock';
+import { compareBindingHashes, computeBindingHash } from './binding';
+import type {
+  BindingComparisonResult,
+  CreateIntentResult,
+  VerifyIntentResult,
+} from './types';
+
+const DEFAULT_BASE_URL = 'https://api.validpay.io';
+const DEFAULT_TIMEOUT_MS = 10_000;
+
+export interface ValidPayClientOptions {
+  apiKey: string;
+  baseUrl?: string;
+  timeoutMs?: number;
+}
+
+export interface TimeLockOptions {
+  validFrom?: string | null;
+  validUntil?: string | null;
+}
+
+export interface CreateBoundIntentOptions {
+  threshold?: number;
+  splitKey?: boolean;
+  selective?: boolean;
+  policy?: Record<string, string[]>;
+  validFrom?: string | null;
+  validUntil?: string | null;
+}
+
+export interface BatchIntentInput {
+  documentType: string;
+  payload: unknown;
+  validFrom?: string | null;
+  validUntil?: string | null;
+}
+
+interface IntentApiResponse {
+  intent_id?: string;
+  retrieval_id?: string;
+  encrypted_payload?: string | null;
+  issuer?: string;
+  issuer_verified?: boolean;
+  registered_at?: string;
+  status?: string;
+  commitment_hash?: string | null;
+  split_key?: boolean;
+  selective_disclosure?: boolean;
+  encrypted_key_map?: string | null;
+  disclosure_policy?: string | null;
+  valid_from?: string | null;
+  valid_until?: string | null;
+  revoked_at?: string | null;
+  revocation_reason?: string | null;
+}
+
+/**
+ * Client for the ValidPay API. Encrypts payloads on the device before they
+ * leave the process — only the encrypted blob is sent over the wire. The
+ * decryption key is returned in CreateIntentResult.key and must be delivered
+ * out-of-band to whoever will verify the intent (typically by printing it on
+ * the document).
+ */
+export class ValidPayClient {
+  private readonly apiKey: string;
+  private readonly baseUrl: string;
+  private readonly timeoutMs: number;
+
+  constructor(options: ValidPayClientOptions) {
+    if (!options || !options.apiKey) {
+      throw new ValidPayError('invalid_config', 'apiKey is required');
+    }
+    this.apiKey = options.apiKey;
+    this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Core: create / verify
+  // ---------------------------------------------------------------------------
+
+  async createIntent(
+    documentType: string,
+    payload: unknown,
+    opts: TimeLockOptions = {},
+  ): Promise<CreateIntentResult> {
+    if (!documentType) {
+      throw new ValidPayError('invalid_argument', 'documentType is required');
+    }
+    validateTimeLock(opts.validFrom, opts.validUntil);
+
+    const key = await generateKey();
+    const plaintext = JSON.stringify(payload);
+    const commitmentHash = await computeCommitmentHash(plaintext);
+    const encryptedPayload = await encrypt(plaintext, key);
+
+    const body: Record<string, unknown> = {
+      document_type: documentType,
+      encrypted_payload: encryptedPayload,
+      commitment_hash: commitmentHash,
+    };
+    if (opts.validFrom != null) body.valid_from = opts.validFrom;
+    if (opts.validUntil != null) body.valid_until = opts.validUntil;
+
+    const data = await this.request<{ retrieval_id?: string }>(
+      'POST',
+      '/v1/intent',
+      body,
+      true,
+    );
+    if (!data?.retrieval_id) {
+      throw new ValidPayError(
+        'invalid_response',
+        'API response missing retrieval_id',
+        { details: data },
+      );
+    }
+    return { retrievalId: data.retrieval_id, key };
+  }
+
+  async createIntentBatch(intents: BatchIntentInput[]): Promise<CreateIntentResult[]> {
+    if (!Array.isArray(intents) || intents.length === 0) {
+      throw new ValidPayError('invalid_argument', 'intents must contain at least 1 item');
+    }
+    if (intents.length > 100) {
+      throw new ValidPayError(
+        'invalid_argument',
+        `intents must contain at most 100 items (got ${intents.length})`,
+      );
+    }
+
+    const keys: string[] = [];
+    const requestItems: Record<string, unknown>[] = [];
+
+    for (let i = 0; i < intents.length; i++) {
+      const item = intents[i];
+      if (!item.documentType) {
+        throw new ValidPayError('invalid_argument', `intents[${i}].documentType is required`);
+      }
+      if (!('payload' in item)) {
+        throw new ValidPayError('invalid_argument', `intents[${i}].payload is required`);
+      }
+      try {
+        validateTimeLock(item.validFrom, item.validUntil);
+      } catch (e) {
+        const err = e as ValidPayError;
+        throw new ValidPayError('invalid_argument', `intents[${i}]: ${err.message}`);
+      }
+
+      const k = await generateKey();
+      keys.push(k);
+      const plaintext = JSON.stringify(item.payload);
+      const reqItem: Record<string, unknown> = {
+        document_type: item.documentType,
+        encrypted_payload: await encrypt(plaintext, k),
+        commitment_hash: await computeCommitmentHash(plaintext),
+      };
+      if (item.validFrom != null) reqItem.valid_from = item.validFrom;
+      if (item.validUntil != null) reqItem.valid_until = item.validUntil;
+      requestItems.push(reqItem);
+    }
+
+    const data = await this.request<{
+      results?: Array<{ retrieval_id?: string }>;
+    }>('POST', '/v1/intent/batch', { intents: requestItems }, true);
+
+    const results = data?.results;
+    if (!Array.isArray(results) || results.length !== keys.length) {
+      throw new ValidPayError(
+        'invalid_response',
+        'API response missing results array of expected length',
+        { details: data },
+      );
+    }
+
+    return results.map((row, i) => {
+      if (!row?.retrieval_id) {
+        throw new ValidPayError(
+          'invalid_response',
+          `results[${i}] missing retrieval_id`,
+          { details: data },
+        );
+      }
+      return { retrievalId: row.retrieval_id, key: keys[i] };
+    });
+  }
+
+  async verifyIntent(retrievalId: string, key: string): Promise<VerifyIntentResult> {
+    if (!retrievalId) throw new ValidPayError('invalid_argument', 'retrievalId is required');
+    if (!key) throw new ValidPayError('invalid_argument', 'key is required');
+
+    const data = await this.request<IntentApiResponse>(
+      'GET',
+      `/v1/intent/${encodeURIComponent(retrievalId)}`,
+      null,
+      false,
+    );
+    if (!data) {
+      throw new ValidPayError('invalid_response', 'API response missing intent body');
+    }
+
+    if (data.status === 'revoked' || !data.encrypted_payload) {
+      const reason = data.revocation_reason;
+      const msg =
+        data.status === 'revoked'
+          ? reason
+            ? `Intent ${retrievalId} has been revoked: ${reason}`
+            : `Intent ${retrievalId} has been revoked`
+          : `Intent ${retrievalId} has been revoked — no payload available`;
+      throw new ValidPayError('intent_revoked', msg, {
+        details: {
+          intent_id: data.intent_id,
+          status: data.status,
+          revoked_at: data.revoked_at,
+          revocation_reason: data.revocation_reason,
+        },
+      });
+    }
+
+    if (data.selective_disclosure) {
+      throw new ValidPayError(
+        'selective_disclosure_required',
+        'This intent uses selective field disclosure. ' +
+          'Use verifySelectiveIntent(retrievalId, key, role) instead of verifyIntent().',
+      );
+    }
+    if (data.split_key) {
+      throw new ValidPayError(
+        'split_key_required',
+        `Intent ${retrievalId} uses split-key protection. ` +
+          'Use verifySplitKeyIntent(retrievalId, shareA) instead of verifyIntent().',
+      );
+    }
+
+    const decrypted = await decrypt(data.encrypted_payload, key);
+    const integrityVerified = await this.checkCommitmentHash(decrypted, data.commitment_hash);
+    const payload = parseJsonOrThrow(decrypted);
+
+    return {
+      intentId: data.intent_id ?? '',
+      payload,
+      issuer: data.issuer ?? '',
+      issuerVerified: !!data.issuer_verified,
+      registeredAt: data.registered_at ?? '',
+      status: data.status ?? '',
+      integrityVerified,
+      validFrom: data.valid_from ?? null,
+      validUntil: data.valid_until ?? null,
+      timeLockStatus: computeTimeLockStatus(data.valid_from, data.valid_until),
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Split-key (Patent C)
+  // ---------------------------------------------------------------------------
+
+  async createSplitKeyIntent(
+    documentType: string,
+    payload: unknown,
+    opts: TimeLockOptions = {},
+  ): Promise<CreateIntentResult> {
+    if (!documentType) {
+      throw new ValidPayError('invalid_argument', 'documentType is required');
+    }
+    validateTimeLock(opts.validFrom, opts.validUntil);
+
+    const fullKey = await generateKey();
+    const [shareA, shareB] = splitKey(fullKey);
+    const plaintext = JSON.stringify(payload);
+    const commitmentHash = await computeCommitmentHash(plaintext);
+    const encryptedPayload = await encrypt(plaintext, fullKey);
+
+    const body: Record<string, unknown> = {
+      document_type: documentType,
+      encrypted_payload: encryptedPayload,
+      commitment_hash: commitmentHash,
+      split_key: true,
+      key_fragment_b: shareB,
+    };
+    if (opts.validFrom != null) body.valid_from = opts.validFrom;
+    if (opts.validUntil != null) body.valid_until = opts.validUntil;
+
+    const data = await this.request<{ retrieval_id?: string }>(
+      'POST',
+      '/v1/intent',
+      body,
+      true,
+    );
+    if (!data?.retrieval_id) {
+      throw new ValidPayError('invalid_response', 'API response missing retrieval_id', {
+        details: data,
+      });
+    }
+    return { retrievalId: data.retrieval_id, key: shareA };
+  }
+
+  async verifySplitKeyIntent(retrievalId: string, shareA: string): Promise<VerifyIntentResult> {
+    if (!retrievalId) throw new ValidPayError('invalid_argument', 'retrievalId is required');
+    if (!shareA) throw new ValidPayError('invalid_argument', 'shareA is required');
+
+    const data = await this.request<IntentApiResponse>(
+      'GET',
+      `/v1/intent/${encodeURIComponent(retrievalId)}`,
+      null,
+      false,
+    );
+    if (!data) throw new ValidPayError('invalid_response', 'API response missing intent body');
+
+    if (data.status === 'revoked' || !data.encrypted_payload) {
+      const reason = data.revocation_reason;
+      throw new ValidPayError(
+        'intent_revoked',
+        reason
+          ? `Intent ${retrievalId} has been revoked: ${reason}`
+          : `Intent ${retrievalId} has been revoked`,
+        {
+          details: {
+            intent_id: data.intent_id,
+            status: data.status,
+            revoked_at: data.revoked_at,
+            revocation_reason: data.revocation_reason,
+          },
+        },
+      );
+    }
+
+    const fragment = await this.request<{ fragment_b?: string; error?: string }>(
+      'GET',
+      `/v1/intent/${encodeURIComponent(retrievalId)}/fragment`,
+      null,
+      false,
+    );
+    if (fragment?.error) {
+      throw new ValidPayError(fragment.error, `Fragment retrieval failed: ${fragment.error}`, {
+        details: fragment,
+      });
+    }
+    const shareB = fragment?.fragment_b;
+    if (!shareB) {
+      throw new ValidPayError('missing_fragment', 'Server did not return key fragment', {
+        details: fragment,
+      });
+    }
+
+    const fullKey = combineKeyShares(shareA, shareB);
+    const decrypted = await decrypt(data.encrypted_payload, fullKey);
+    const integrityVerified = await this.checkCommitmentHash(decrypted, data.commitment_hash);
+    const payload = parseJsonOrThrow(decrypted);
+
+    return {
+      intentId: data.intent_id ?? '',
+      payload,
+      issuer: data.issuer ?? '',
+      issuerVerified: !!data.issuer_verified,
+      registeredAt: data.registered_at ?? '',
+      status: data.status ?? '',
+      integrityVerified,
+      validFrom: data.valid_from ?? null,
+      validUntil: data.valid_until ?? null,
+      timeLockStatus: computeTimeLockStatus(data.valid_from, data.valid_until),
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Selective disclosure (Patent E)
+  // ---------------------------------------------------------------------------
+
+  async createSelectiveIntent(
+    documentType: string,
+    payload: Record<string, unknown>,
+    disclosurePolicy: Record<string, string[]>,
+    opts: { splitKey?: boolean; validFrom?: string | null; validUntil?: string | null } = {},
+  ): Promise<CreateIntentResult> {
+    if (!documentType) {
+      throw new ValidPayError('invalid_argument', 'documentType is required');
+    }
+    if (!payload || typeof payload !== 'object' || Object.keys(payload).length === 0) {
+      throw new ValidPayError('invalid_argument', 'payload must be a non-empty object');
+    }
+    if (
+      !disclosurePolicy ||
+      typeof disclosurePolicy !== 'object' ||
+      Object.keys(disclosurePolicy).length === 0
+    ) {
+      throw new ValidPayError('invalid_argument', 'disclosurePolicy must be a non-empty object');
+    }
+    validateTimeLock(opts.validFrom, opts.validUntil);
+
+    for (const [role, fields] of Object.entries(disclosurePolicy)) {
+      if (!Array.isArray(fields)) {
+        throw new ValidPayError(
+          'invalid_argument',
+          `disclosurePolicy['${role}'] must be an array`,
+        );
+      }
+      for (const f of fields) {
+        if (!(f in payload)) {
+          throw new ValidPayError(
+            'invalid_argument',
+            `Field '${f}' in role '${role}' not found in payload`,
+          );
+        }
+      }
+    }
+
+    const masterKey = await generateKey();
+    const { encryptedFields, fieldKeys } = await encryptFields(payload);
+    const keyMap = buildKeyMap(fieldKeys, disclosurePolicy);
+    const encryptedKeyMap = await encrypt(JSON.stringify(keyMap), masterKey);
+    const fullPlaintext = JSON.stringify(payload);
+    const commitmentHash = await computeCommitmentHash(fullPlaintext);
+    const envelope = JSON.stringify(encryptedFields);
+
+    let qrKey = masterKey;
+    let keyFragmentB: string | null = null;
+    if (opts.splitKey) {
+      const [shareA, shareB] = splitKey(masterKey);
+      qrKey = shareA;
+      keyFragmentB = shareB;
+    }
+
+    const body: Record<string, unknown> = {
+      document_type: documentType,
+      encrypted_payload: envelope,
+      commitment_hash: commitmentHash,
+      selective_disclosure: true,
+      disclosure_policy: JSON.stringify(disclosurePolicy),
+      encrypted_key_map: encryptedKeyMap,
+      split_key: !!opts.splitKey,
+    };
+    if (keyFragmentB != null) body.key_fragment_b = keyFragmentB;
+    if (opts.validFrom != null) body.valid_from = opts.validFrom;
+    if (opts.validUntil != null) body.valid_until = opts.validUntil;
+
+    const data = await this.request<{ retrieval_id?: string }>(
+      'POST',
+      '/v1/intent',
+      body,
+      true,
+    );
+    if (!data?.retrieval_id) {
+      throw new ValidPayError('invalid_response', 'API response missing retrieval_id', {
+        details: data,
+      });
+    }
+    return { retrievalId: data.retrieval_id, key: qrKey };
+  }
+
+  async verifySelectiveIntent(
+    retrievalId: string,
+    key: string,
+    role = 'full',
+  ): Promise<VerifyIntentResult> {
+    if (!retrievalId) throw new ValidPayError('invalid_argument', 'retrievalId is required');
+    if (!key) throw new ValidPayError('invalid_argument', 'key is required');
+
+    const data = await this.request<IntentApiResponse>(
+      'GET',
+      `/v1/intent/${encodeURIComponent(retrievalId)}`,
+      null,
+      false,
+    );
+    if (!data) throw new ValidPayError('invalid_response', 'API response missing intent body');
+
+    if (data.status === 'revoked' || !data.encrypted_payload) {
+      const reason = data.revocation_reason;
+      throw new ValidPayError(
+        'intent_revoked',
+        reason
+          ? `Intent ${retrievalId} has been revoked: ${reason}`
+          : `Intent ${retrievalId} has been revoked`,
+        {
+          details: {
+            intent_id: data.intent_id,
+            status: data.status,
+            revoked_at: data.revoked_at,
+            revocation_reason: data.revocation_reason,
+          },
+        },
+      );
+    }
+
+    let masterKey = key;
+    if (data.split_key) {
+      const fragment = await this.request<{ fragment_b?: string; error?: string }>(
+        'GET',
+        `/v1/intent/${encodeURIComponent(retrievalId)}/fragment`,
+        null,
+        false,
+      );
+      if (fragment?.error) {
+        throw new ValidPayError(fragment.error, `Fragment retrieval failed: ${fragment.error}`, {
+          details: fragment,
+        });
+      }
+      const shareB = fragment?.fragment_b;
+      if (!shareB) {
+        throw new ValidPayError('missing_fragment', 'Server did not return key fragment', {
+          details: fragment,
+        });
+      }
+      masterKey = combineKeyShares(key, shareB);
+    }
+
+    if (!data.encrypted_key_map) {
+      throw new ValidPayError(
+        'invalid_response',
+        'Selective disclosure intent missing encrypted_key_map',
+      );
+    }
+
+    const keyMapJson = await decrypt(data.encrypted_key_map, masterKey);
+    const keyMap = parseJsonOrThrow(keyMapJson) as Record<string, Record<string, string>>;
+
+    if (!(role in keyMap)) {
+      const available = Object.keys(keyMap).sort().join(', ');
+      throw new ValidPayError(
+        'invalid_role',
+        `Role '${role}' is not defined in this document's disclosure policy. ` +
+          `Available roles: ${available}`,
+      );
+    }
+    const fieldKeys = keyMap[role];
+
+    const encryptedFields = parseJsonOrThrow(data.encrypted_payload) as Record<string, string>;
+    const payload = await decryptFields(encryptedFields, fieldKeys);
+
+    let integrityVerified = false;
+    if (data.commitment_hash && role === 'full') {
+      const allKeys = keyMap['full'] ?? {};
+      const fullPayload = await decryptFields(encryptedFields, allKeys);
+      const fullPlaintext = JSON.stringify(fullPayload);
+      const actual = await computeCommitmentHash(fullPlaintext);
+      if (actual !== data.commitment_hash) {
+        throw new ValidPayError(
+          'integrity_failure',
+          'INTEGRITY VERIFICATION FAILED — the decrypted payload does not match ' +
+            'the commitment hash stored at issuance.',
+        );
+      }
+      integrityVerified = true;
+    }
+
+    return {
+      intentId: data.intent_id ?? '',
+      payload,
+      issuer: data.issuer ?? '',
+      issuerVerified: !!data.issuer_verified,
+      registeredAt: data.registered_at ?? '',
+      status: data.status ?? '',
+      integrityVerified,
+      validFrom: data.valid_from ?? null,
+      validUntil: data.valid_until ?? null,
+      timeLockStatus: computeTimeLockStatus(data.valid_from, data.valid_until),
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Physical medium binding (Patent G)
+  // ---------------------------------------------------------------------------
+
+  async createBoundIntent(
+    documentType: string,
+    payload: Record<string, unknown>,
+    bindingZoneImage: Uint8Array,
+    opts: CreateBoundIntentOptions = {},
+  ): Promise<CreateIntentResult> {
+    if (!documentType) {
+      throw new ValidPayError('invalid_argument', 'documentType is required');
+    }
+    if (!payload || typeof payload !== 'object') {
+      throw new ValidPayError('invalid_argument', 'payload must be an object');
+    }
+    if (!bindingZoneImage || bindingZoneImage.length === 0) {
+      throw new ValidPayError('invalid_argument', 'bindingZoneImage is required');
+    }
+
+    const bindingHash = await computeBindingHash(bindingZoneImage);
+    const threshold = opts.threshold ?? 10;
+
+    const boundPayload: Record<string, unknown> = {
+      ...payload,
+      _binding_hash: bindingHash,
+      _binding_threshold: threshold,
+    };
+
+    if (opts.selective) {
+      if (!opts.policy) {
+        throw new ValidPayError(
+          'invalid_argument',
+          'policy is required when selective is true',
+        );
+      }
+      return this.createSelectiveIntent(documentType, boundPayload, opts.policy, {
+        splitKey: opts.splitKey,
+        validFrom: opts.validFrom,
+        validUntil: opts.validUntil,
+      });
+    }
+    if (opts.splitKey) {
+      return this.createSplitKeyIntent(documentType, boundPayload, {
+        validFrom: opts.validFrom,
+        validUntil: opts.validUntil,
+      });
+    }
+    return this.createIntent(documentType, boundPayload, {
+      validFrom: opts.validFrom,
+      validUntil: opts.validUntil,
+    });
+  }
+
+  /**
+   * Compare a freshly captured binding-zone image against the stored hash.
+   * Call after one of the `verify*Intent` methods has returned the payload.
+   */
+  static async verifyBinding(
+    payload: Record<string, unknown>,
+    bindingZoneImage: Uint8Array,
+  ): Promise<BindingComparisonResult> {
+    const stored = payload['_binding_hash'];
+    if (typeof stored !== 'string' || !stored) {
+      throw new ValidPayError(
+        'no_binding',
+        'This intent does not contain physical medium binding data. ' +
+          'The _binding_hash field is missing from the payload.',
+      );
+    }
+    const thresholdRaw = payload['_binding_threshold'];
+    const threshold =
+      typeof thresholdRaw === 'number'
+        ? thresholdRaw
+        : typeof thresholdRaw === 'string'
+          ? parseInt(thresholdRaw, 10) || 10
+          : 10;
+    const current = await computeBindingHash(bindingZoneImage);
+    return compareBindingHashes(stored, current, threshold);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Revocation (Patent H)
+  // ---------------------------------------------------------------------------
+
+  async revokeIntent(
+    retrievalId: string,
+    reason?: string,
+  ): Promise<Record<string, unknown>> {
+    if (!retrievalId) throw new ValidPayError('invalid_argument', 'retrievalId is required');
+    const body = reason ? { reason } : {};
+    const data = await this.request<Record<string, unknown>>(
+      'PATCH',
+      `/v1/intent/${encodeURIComponent(retrievalId)}/revoke`,
+      body,
+      true,
+    );
+    return data ?? {};
+  }
+
+  async reinstateIntent(
+    retrievalId: string,
+    reason?: string,
+  ): Promise<Record<string, unknown>> {
+    if (!retrievalId) throw new ValidPayError('invalid_argument', 'retrievalId is required');
+    const body = reason ? { reason } : {};
+    const data = await this.request<Record<string, unknown>>(
+      'PATCH',
+      `/v1/intent/${encodeURIComponent(retrievalId)}/reinstate`,
+      body,
+      true,
+    );
+    return data ?? {};
+  }
+
+  async getRevocationHistory(retrievalId: string): Promise<Array<Record<string, unknown>>> {
+    if (!retrievalId) throw new ValidPayError('invalid_argument', 'retrievalId is required');
+    const data = await this.request<{ events?: Array<Record<string, unknown>> }>(
+      'GET',
+      `/v1/intent/${encodeURIComponent(retrievalId)}/revocations`,
+      null,
+      true,
+    );
+    return Array.isArray(data?.events) ? data!.events! : [];
+  }
+
+  // ---------------------------------------------------------------------------
+  // Internal helpers
+  // ---------------------------------------------------------------------------
+
+  private async checkCommitmentHash(
+    decrypted: string,
+    expectedHash: string | null | undefined,
+  ): Promise<boolean> {
+    if (!expectedHash) return false;
+    const actual = await computeCommitmentHash(decrypted);
+    if (actual !== expectedHash) {
+      throw new ValidPayError(
+        'integrity_failure',
+        'INTEGRITY VERIFICATION FAILED — the decrypted payload does not match ' +
+          'the commitment hash stored at issuance. This may indicate server-side ' +
+          'tampering or payload corruption.',
+      );
+    }
+    return true;
+  }
+
+  private async request<T>(
+    method: string,
+    path: string,
+    body: unknown,
+    auth: boolean,
+  ): Promise<T> {
+    const url = `${this.baseUrl}${path}`;
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (auth) headers.Authorization = `Bearer ${this.apiKey}`;
+    if (body !== null && body !== undefined) headers['Content-Type'] = 'application/json';
+
+    const controller =
+      typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId =
+      controller && this.timeoutMs > 0
+        ? setTimeout(() => controller.abort(), this.timeoutMs)
+        : null;
+
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method,
+        headers,
+        body: body !== null && body !== undefined ? JSON.stringify(body) : undefined,
+        signal: controller?.signal,
+      });
+    } catch (err) {
+      throw new ValidPayError('network_error', `Request to ${url} failed`, {
+        details: (err as Error)?.message,
+      });
+    } finally {
+      if (timeoutId !== null) clearTimeout(timeoutId);
+    }
+
+    const text = await response.text();
+    let parsed: unknown = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = null;
+      }
+    }
+
+    if (!response.ok) {
+      let code = 'http_error';
+      if (parsed && typeof parsed === 'object' && parsed !== null) {
+        const errCode = (parsed as { error?: unknown }).error;
+        if (typeof errCode === 'string') code = errCode;
+      }
+      throw new ValidPayError(
+        code,
+        `ValidPay API ${method} ${path} failed: ${response.status}`,
+        { status: response.status, details: parsed ?? text },
+      );
+    }
+
+    return parsed as T;
+  }
+}
+
+function parseJsonOrThrow(s: string): unknown {
+  try {
+    return JSON.parse(s);
+  } catch {
+    throw new ValidPayError('invalid_payload', 'Decrypted payload is not valid JSON');
+  }
+}

@@ -1,0 +1,253 @@
+import { ValidPayError } from './errors';
+import type { CryptoProvider } from './types';
+
+const KEY_BYTES = 32;
+
+let _provider: CryptoProvider | null = null;
+
+/** Install the AES-256-GCM + SHA-256 backend. Call once at startup. */
+export function setCryptoProvider(provider: CryptoProvider): void {
+  _provider = provider;
+}
+
+/** Retrieve the configured provider. Throws if `setCryptoProvider` was never called. */
+export function getCryptoProvider(): CryptoProvider {
+  if (!_provider) {
+    throw new ValidPayError(
+      'not_configured',
+      "ValidPay SDK has no crypto provider. Call configure({ crypto }) " +
+        'with an AES-256-GCM + SHA-256 implementation before using the SDK.',
+    );
+  }
+  return _provider;
+}
+
+// ---------------------------------------------------------------------------
+// Base64 helpers — use a runtime-detected encoder/decoder so the SDK works
+// in React Native (Buffer present in some setups, atob/btoa in others) and
+// in plain Node (Buffer always available). Falls back to a manual encoder
+// only as a last resort.
+// ---------------------------------------------------------------------------
+
+const _hasBuffer =
+  typeof globalThis !== 'undefined' &&
+  typeof (globalThis as { Buffer?: unknown }).Buffer !== 'undefined';
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  if (_hasBuffer) {
+    return (globalThis as { Buffer: { from(b: Uint8Array): { toString(enc: string): string } } })
+      .Buffer.from(bytes)
+      .toString('base64');
+  }
+  // atob/btoa path. btoa requires a binary string.
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  if (typeof btoa === 'function') return btoa(bin);
+  throw new ValidPayError('encoding_unavailable', 'No base64 encoder available');
+}
+
+export function base64ToBytes(base64: string): Uint8Array {
+  if (_hasBuffer) {
+    const buf = (
+      globalThis as {
+        Buffer: { from(s: string, enc: string): Uint8Array };
+      }
+    ).Buffer.from(base64, 'base64');
+    return new Uint8Array(buf);
+  }
+  if (typeof atob === 'function') {
+    const bin = atob(base64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  throw new ValidPayError('encoding_unavailable', 'No base64 decoder available');
+}
+
+function utf8Encode(s: string): Uint8Array {
+  return new TextEncoder().encode(s);
+}
+
+function utf8Decode(b: Uint8Array): string {
+  return new TextDecoder('utf-8', { fatal: false }).decode(b);
+}
+
+function decodeKey(keyBase64: string): Uint8Array {
+  let bytes: Uint8Array;
+  try {
+    bytes = base64ToBytes(keyBase64);
+  } catch {
+    throw new ValidPayError('invalid_key', 'Key is not valid base64');
+  }
+  if (bytes.length !== KEY_BYTES) {
+    throw new ValidPayError(
+      'invalid_key',
+      `Key must decode to ${KEY_BYTES} bytes (got ${bytes.length})`,
+    );
+  }
+  return bytes;
+}
+
+// ---------------------------------------------------------------------------
+// Public crypto helpers
+// ---------------------------------------------------------------------------
+
+/** Generate a fresh AES-256 key as a base64 string (32 random bytes). */
+export async function generateKey(): Promise<string> {
+  const provider = getCryptoProvider();
+  const bytes = await provider.getRandomBytes(KEY_BYTES);
+  return bytesToBase64(bytes);
+}
+
+/**
+ * Encrypt `plaintext` (UTF-8) with the given base64 AES-256 key.
+ * Returns a base64 string in the ValidPay wire format:
+ *
+ *     base64(iv[12] || authTag[16] || ciphertext)
+ */
+export async function encrypt(plaintext: string, keyBase64: string): Promise<string> {
+  const provider = getCryptoProvider();
+  const key = decodeKey(keyBase64);
+  return provider.encrypt(utf8Encode(plaintext), key);
+}
+
+/** Decrypt a ValidPay-format base64 blob and return the plaintext (UTF-8). */
+export async function decrypt(ciphertext: string, keyBase64: string): Promise<string> {
+  const provider = getCryptoProvider();
+  const key = decodeKey(keyBase64);
+  const plaintextBytes = await provider.decrypt(ciphertext, key);
+  return utf8Decode(plaintextBytes);
+}
+
+/**
+ * SHA-256 hex of the UTF-8 plaintext (Hybrid Commitment Scheme, Patent A).
+ *
+ * The same hash recomputed at verification time proves the server hasn't
+ * swapped the ciphertext — SHA-256 is one-way, so the blind server can't
+ * forge a matching hash without the decryption key.
+ */
+export async function computeCommitmentHash(plaintext: string): Promise<string> {
+  const provider = getCryptoProvider();
+  return provider.sha256(utf8Encode(plaintext));
+}
+
+// ---------------------------------------------------------------------------
+// Split-key (Patent C) — XOR-based 2-of-2 secret sharing.
+// Synchronous: combineKeyShares needs no entropy at all; splitKey relies on
+// globalThis.crypto.getRandomValues, which is available on every modern JS
+// runtime (Node 19+, browsers, RN with `react-native-get-random-values`).
+// ---------------------------------------------------------------------------
+
+function getRandomValuesSync(buf: Uint8Array): Uint8Array {
+  const c = (globalThis as { crypto?: { getRandomValues?: (b: Uint8Array) => Uint8Array } })
+    .crypto;
+  if (c?.getRandomValues) return c.getRandomValues(buf);
+  throw new ValidPayError(
+    'missing_crypto',
+    "splitKey() needs synchronous random bytes via globalThis.crypto.getRandomValues. " +
+      "On React Native install 'react-native-get-random-values' and import it once at app entry.",
+  );
+}
+
+/**
+ * Split an AES-256 key into two XOR shares. `shareA XOR shareB === key`.
+ * Each share alone is information-theoretically equivalent to a one-time pad.
+ */
+export function splitKey(keyBase64: string): [string, string] {
+  const keyBytes = decodeKey(keyBase64);
+  const shareA = getRandomValuesSync(new Uint8Array(KEY_BYTES));
+  const shareB = new Uint8Array(KEY_BYTES);
+  for (let i = 0; i < KEY_BYTES; i++) shareB[i] = keyBytes[i] ^ shareA[i];
+  return [bytesToBase64(shareA), bytesToBase64(shareB)];
+}
+
+/** Reconstruct an AES-256 key from two XOR shares. Pure XOR; no crypto needed. */
+export function combineKeyShares(shareA: string, shareB: string): string {
+  let aBytes: Uint8Array;
+  let bBytes: Uint8Array;
+  try {
+    aBytes = base64ToBytes(shareA);
+    bBytes = base64ToBytes(shareB);
+  } catch {
+    throw new ValidPayError('invalid_key', 'Key shares are not valid base64');
+  }
+  if (aBytes.length !== KEY_BYTES || bBytes.length !== KEY_BYTES) {
+    throw new ValidPayError(
+      'invalid_key',
+      `Key shares must each be ${KEY_BYTES} bytes`,
+    );
+  }
+  const out = new Uint8Array(KEY_BYTES);
+  for (let i = 0; i < KEY_BYTES; i++) out[i] = aBytes[i] ^ bBytes[i];
+  return bytesToBase64(out);
+}
+
+// ---------------------------------------------------------------------------
+// Selective field disclosure (Patent E)
+// ---------------------------------------------------------------------------
+
+/**
+ * Encrypt each field independently. Returns the per-field ciphertexts and
+ * the per-field keys used. Values are JSON-stringified before encryption.
+ */
+export async function encryptFields(
+  payload: Record<string, unknown>,
+): Promise<{
+  encryptedFields: Record<string, string>;
+  fieldKeys: Record<string, string>;
+}> {
+  const encryptedFields: Record<string, string> = {};
+  const fieldKeys: Record<string, string> = {};
+  for (const [name, value] of Object.entries(payload)) {
+    const k = await generateKey();
+    const plaintext = typeof value === 'string' ? value : JSON.stringify(value);
+    encryptedFields[name] = await encrypt(plaintext, k);
+    fieldKeys[name] = k;
+  }
+  return { encryptedFields, fieldKeys };
+}
+
+/**
+ * Build the role-keyed map: { role: { fieldName: key } }. A `full` role
+ * with every key is added automatically — that's the issuer view.
+ */
+export function buildKeyMap(
+  fieldKeys: Record<string, string>,
+  disclosurePolicy: Record<string, string[]>,
+): Record<string, Record<string, string>> {
+  const keyMap: Record<string, Record<string, string>> = {};
+  for (const [role, fields] of Object.entries(disclosurePolicy)) {
+    const roleKeys: Record<string, string> = {};
+    for (const f of fields) {
+      if (f in fieldKeys) roleKeys[f] = fieldKeys[f];
+    }
+    keyMap[role] = roleKeys;
+  }
+  keyMap['full'] = { ...fieldKeys };
+  return keyMap;
+}
+
+/**
+ * Decrypt only fields the caller has keys for. Fields without a key become
+ * the literal string "[REDACTED]". JSON-decodes each field if possible,
+ * otherwise leaves it as a string.
+ */
+export async function decryptFields(
+  encryptedFields: Record<string, string>,
+  fieldKeys: Record<string, string>,
+): Promise<Record<string, unknown>> {
+  const out: Record<string, unknown> = {};
+  for (const [name, ciphertext] of Object.entries(encryptedFields)) {
+    if (name in fieldKeys) {
+      const plaintext = await decrypt(ciphertext, fieldKeys[name]);
+      try {
+        out[name] = JSON.parse(plaintext);
+      } catch {
+        out[name] = plaintext;
+      }
+    } else {
+      out[name] = '[REDACTED]';
+    }
+  }
+  return out;
+}

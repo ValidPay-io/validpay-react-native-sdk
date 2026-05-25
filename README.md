@@ -20,12 +20,6 @@ verified with any other.
 npm install @validpay/react-native-sdk
 ```
 
-For offline verification, also install the AsyncStorage peer dependency:
-
-```bash
-npm install @react-native-async-storage/async-storage
-```
-
 ## Setup — pluggable crypto backend
 
 React Native does not include Web Crypto. Apps choose their own AES-256-GCM
@@ -182,31 +176,6 @@ client.getRevocationHistory(retrievalId): Promise<Array<…>>
 
 Revocation is "blind" — the server flips a status bit and stops returning
 the ciphertext. It never decrypts the payload.
-
-### Offline verification
-
-```ts
-import { OfflineCache } from '@validpay/react-native-sdk';
-
-const cache = new OfflineCache();           // uses AsyncStorage by default
-
-// After a successful online verify:
-await cache.cache(retrievalId, {
-  encryptedPayload: ...,                    // base64 ciphertext
-  issuer:           'Acme Bank',
-  commitmentHash:   ...,
-  status:           'active',
-}, decryptionKey);
-
-// Later, with no network:
-const result = await cache.verify(retrievalId, decryptionKey);
-result.payload;          // decrypted dict
-result.timeLockStatus;   // computed from cached metadata
-result.stale;            // true if last_online_check > 24h
-```
-
-Decryption keys are **never** persisted to the cache — the design assumes
-the QR code (or equivalent) provides the key at verify time.
 
 ### Physical medium binding (Patent G)
 

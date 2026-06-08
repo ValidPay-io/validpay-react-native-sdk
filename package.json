@@ -1,6 +1,6 @@
 {
   "name": "@validpay/react-native-sdk",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "ValidPay verification SDK for React Native — 8 patented protections for document authenticity",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -48,7 +48,7 @@
     "type": "git",
     "url": "https://github.com/ValidPay-io/validpay-react-native-sdk"
   },
-  "homepage": "https://validpay.io",
+  "homepage": "https://validpay.com",
   "engines": {
     "node": ">=18"
   }

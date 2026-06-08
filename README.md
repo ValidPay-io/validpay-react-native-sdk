@@ -3,7 +3,7 @@
 [![Tests](https://github.com/ValidPay-io/validpay-react-native-sdk/actions/workflows/test.yml/badge.svg)](https://github.com/ValidPay-io/validpay-react-native-sdk/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Official React Native SDK for the [ValidPay](https://validpay.io) document
+Official React Native SDK for the [ValidPay](https://validpay.com) document
 verification API. AES-256-GCM client-side encryption, eight patented
 protections, and zero runtime dependencies.
 
@@ -107,7 +107,7 @@ Eight patented protections, all live in this SDK:
 | Option      | Type     | Default                       | Notes                                    |
 | ----------- | -------- | ----------------------------- | ---------------------------------------- |
 | `apiKey`    | `string` | required                      | Bearer key from the issuer dashboard.    |
-| `baseUrl`   | `string` | `https://api.validpay.io`     | Override for staging.                    |
+| `baseUrl`   | `string` | `https://api.validpay.com`    | Override for staging.                    |
 | `timeoutMs` | `number` | `10000`                       | Per-request timeout (AbortController).   |
 
 ### Core methods

@@ -18,7 +18,7 @@ import type {
   VerifyIntentResult,
 } from './types';
 
-const DEFAULT_BASE_URL = 'https://api.validpay.io';
+const DEFAULT_BASE_URL = 'https://api.validpay.com';
 const DEFAULT_TIMEOUT_MS = 10_000;
 
 export interface ValidPayClientOptions {

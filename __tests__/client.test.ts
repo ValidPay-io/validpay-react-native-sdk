@@ -193,7 +193,8 @@ describe('verifyIntent', () => {
     const key = await generateKey();
     const plaintext = JSON.stringify(payload);
     const encrypted_payload = await encrypt(plaintext, key);
-    const commitment_hash = await computeCommitmentHash(plaintext);
+    // C-1: commitment v2 is over the ciphertext blob.
+    const commitment_hash = await computeCommitmentHash(encrypted_payload);
     return { key, encrypted_payload, commitment_hash };
   }
 
@@ -204,6 +205,7 @@ describe('verifyIntent', () => {
       intent_id: 'vp_1',
       encrypted_payload,
       commitment_hash,
+      commitment_version: 2,
       issuer: 'Acme',
       issuer_verified: true,
       registered_at: '2026-05-01T00:00:00Z',
@@ -240,6 +242,7 @@ describe('verifyIntent', () => {
       intent_id: 'vp_1',
       encrypted_payload,
       commitment_hash: 'a'.repeat(64),
+      commitment_version: 2,
       status: 'active',
     });
     const c = newClient();
@@ -321,12 +324,13 @@ describe('split-key flow', () => {
     const [shareA, shareB] = splitKey(fullKey);
     const plaintext = JSON.stringify({ ssn: '123' });
     const encrypted_payload = await encrypt(plaintext, fullKey);
-    const commitment_hash = await computeCommitmentHash(plaintext);
+    const commitment_hash = await computeCommitmentHash(encrypted_payload); // C-1: over ciphertext
 
     pushResponse({
       intent_id: 'vp_sp',
       encrypted_payload,
       commitment_hash,
+      commitment_version: 2,
       status: 'active',
       split_key: true,
     });
@@ -410,7 +414,8 @@ describe('selective disclosure flow', () => {
     expect(result.payload.amount).toBe(1500);
     expect(result.payload.name).toBe('[REDACTED]');
     expect(result.payload.memo).toBe('[REDACTED]');
-    // Integrity check only runs for full role.
+    // No commitment_version in the response → treated as legacy v1, so the
+    // commitment check is skipped and integrity stays false (C-1).
     expect(result.integrityVerified).toBe(false);
   });
 

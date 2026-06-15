@@ -83,14 +83,18 @@ export interface CryptoProvider {
   /**
    * AES-256-GCM encrypt. Generate a random 12-byte IV, encrypt `plaintext`
    * with `key` (32 bytes), and return base64(iv || authTag || ciphertext).
+   *
+   * `aad` (Prompt 097 M-5) is optional Associated Authenticated Data. When
+   * provided, pass it to the cipher (e.g. `cipher.setAAD(...)`) so the GCM
+   * tag covers it; the same bytes must be supplied to `decrypt`.
    */
-  encrypt(plaintext: Uint8Array, key: Uint8Array): Promise<string>;
+  encrypt(plaintext: Uint8Array, key: Uint8Array, aad?: Uint8Array): Promise<string>;
 
   /**
    * AES-256-GCM decrypt. Input is the base64 string produced by `encrypt`.
-   * Returns the raw plaintext bytes.
+   * Returns the raw plaintext bytes. `aad` must match what `encrypt` bound.
    */
-  decrypt(ciphertext: string, key: Uint8Array): Promise<Uint8Array>;
+  decrypt(ciphertext: string, key: Uint8Array, aad?: Uint8Array): Promise<Uint8Array>;
 
   /** SHA-256, hex-encoded (lowercase, 64 chars). */
   sha256(data: Uint8Array): Promise<string>;

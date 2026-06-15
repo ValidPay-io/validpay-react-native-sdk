@@ -1,4 +1,5 @@
 import {
+  buildAad,
   buildKeyMap,
   combineKeyShares,
   computeCommitmentHash,
@@ -15,6 +16,29 @@ import { NodeCryptoProvider } from './testProvider';
 
 beforeAll(() => {
   configure({ crypto: new NodeCryptoProvider() });
+});
+
+describe('AAD binding (M-5)', () => {
+  test('round-trips with matching AAD', async () => {
+    const key = await generateKey();
+    const aad = buildAad('check', null, '2026-08-01T00:00:00Z');
+    expect(await decrypt(await encrypt('{"amount":100}', key, aad), key, aad)).toBe(
+      '{"amount":100}',
+    );
+  });
+
+  test('fails when the AAD is altered', async () => {
+    const key = await generateKey();
+    const blob = await encrypt('{"amount":100}', key, buildAad('check'));
+    // The configured provider's GCM tag check rejects the altered AAD.
+    await expect(decrypt(blob, key, buildAad('other'))).rejects.toThrow();
+  });
+
+  test('produces the canonical compact, epoch-ms form (cross-SDK interop)', () => {
+    expect(buildAad('check', null, '2026-08-01T00:00:00Z')).toBe(
+      '{"document_type":"check","valid_from":null,"valid_until":1785542400000}',
+    );
+  });
 });
 
 describe('generateKey', () => {

@@ -1,6 +1,7 @@
 import { ValidPayClient } from '../src/client';
 import { configure } from '../src/index';
 import {
+  buildAad,
   buildKeyMap,
   combineKeyShares,
   computeCommitmentHash,
@@ -95,7 +96,8 @@ describe('createIntent', () => {
     expect(body.split_key).toBeUndefined();
 
     // Round-trip the ciphertext to confirm the SDK encrypted what we passed.
-    const decrypted = await decrypt(body.encrypted_payload as string, result.key);
+    // M-5: the blob is AAD-bound, so pass the same AAD the create call used.
+    const decrypted = await decrypt(body.encrypted_payload as string, result.key, buildAad('check'));
     expect(JSON.parse(decrypted)).toEqual({ payee: 'Alice', amount: 1500 });
   });
 
@@ -169,6 +171,7 @@ describe('createIntentBatch', () => {
     const decrypted0 = await decrypt(
       body.intents[0].encrypted_payload as string,
       results[0].key,
+      buildAad('check'),
     );
     expect(JSON.parse(decrypted0)).toEqual({ i: 0 });
   });
@@ -315,7 +318,7 @@ describe('split-key flow', () => {
 
     // Reconstruct the master key from Share A + fragment B, decrypt the body.
     const fullKey = combineKeyShares(result.key, body.key_fragment_b as string);
-    const decrypted = await decrypt(body.encrypted_payload as string, fullKey);
+    const decrypted = await decrypt(body.encrypted_payload as string, fullKey, buildAad('check'));
     expect(JSON.parse(decrypted)).toEqual({ secret: 1 });
   });
 
@@ -449,7 +452,7 @@ describe('createBoundIntent', () => {
       threshold: 7,
     });
     const body = calls[0].body as Record<string, unknown>;
-    const decrypted = await decrypt(body.encrypted_payload as string, result.key);
+    const decrypted = await decrypt(body.encrypted_payload as string, result.key, buildAad('check'));
     const obj = JSON.parse(decrypted);
     expect(obj.amount).toBe(100);
     expect(obj._binding_hash).toMatch(/^[0-9a-f]{16}$/);

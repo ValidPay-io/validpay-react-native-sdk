@@ -105,18 +105,54 @@ export async function generateKey(): Promise<string> {
  *
  *     base64(iv[12] || authTag[16] || ciphertext)
  */
-export async function encrypt(plaintext: string, keyBase64: string): Promise<string> {
+export async function encrypt(
+  plaintext: string,
+  keyBase64: string,
+  aad?: string,
+): Promise<string> {
   const provider = getCryptoProvider();
   const key = decodeKey(keyBase64);
-  return provider.encrypt(utf8Encode(plaintext), key);
+  return provider.encrypt(utf8Encode(plaintext), key, aad ? utf8Encode(aad) : undefined);
 }
 
 /** Decrypt a ValidPay-format base64 blob and return the plaintext (UTF-8). */
-export async function decrypt(ciphertext: string, keyBase64: string): Promise<string> {
+export async function decrypt(
+  ciphertext: string,
+  keyBase64: string,
+  aad?: string,
+): Promise<string> {
   const provider = getCryptoProvider();
   const key = decodeKey(keyBase64);
-  const plaintextBytes = await provider.decrypt(ciphertext, key);
+  const plaintextBytes = await provider.decrypt(
+    ciphertext,
+    key,
+    aad ? utf8Encode(aad) : undefined,
+  );
   return utf8Decode(plaintextBytes);
+}
+
+/**
+ * Canonical AAD for AES-GCM metadata binding (Prompt 097 M-5). MUST be
+ * byte-identical to the other SDKs and the website verifier: fixed key order,
+ * compact JSON, timestamps normalized to epoch milliseconds (the server
+ * reformats raw ISO strings, which would break time-locked verification).
+ */
+export function buildAad(
+  documentType: string,
+  validFrom?: string | null,
+  validUntil?: string | null,
+): string {
+  return JSON.stringify({
+    document_type: documentType,
+    valid_from: epochMs(validFrom),
+    valid_until: epochMs(validUntil),
+  });
+}
+
+function epochMs(iso?: string | null): number | null {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? null : t;
 }
 
 /**

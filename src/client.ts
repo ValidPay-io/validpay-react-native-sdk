@@ -1,5 +1,6 @@
 import { ValidPayError } from './errors';
 import {
+  buildAad,
   buildKeyMap,
   combineKeyShares,
   computeCommitmentHash,
@@ -56,10 +57,14 @@ interface IntentApiResponse {
   issuer_verified?: boolean;
   registered_at?: string;
   status?: string;
+  document_type?: string;
   commitment_hash?: string | null;
   /** 1 = legacy SHA-256(plaintext), skipped on verify; 2 = SHA-256(ciphertext),
    *  enforced. Absent is treated as 1 (Prompt 097 C-1). */
   commitment_version?: number;
+  /** 1 = no AAD (legacy); 2 = {document_type, valid_from, valid_until} bound
+   *  as AES-GCM AAD. Absent is treated as 1 (Prompt 097 M-5). */
+  encryption_version?: number;
   split_key?: boolean;
   selective_disclosure?: boolean;
   encrypted_key_map?: string | null;
@@ -107,7 +112,9 @@ export class ValidPayClient {
 
     const key = await generateKey();
     const plaintext = JSON.stringify(payload);
-    const encryptedPayload = await encrypt(plaintext, key);
+    // M-5: bind document_type + validity window as AAD.
+    const aad = buildAad(documentType, opts.validFrom, opts.validUntil);
+    const encryptedPayload = await encrypt(plaintext, key, aad);
     // Commitment v2: hash the ciphertext, not the plaintext (C-1).
     const commitmentHash = await computeCommitmentHash(encryptedPayload);
 
@@ -115,6 +122,7 @@ export class ValidPayClient {
       document_type: documentType,
       encrypted_payload: encryptedPayload,
       commitment_hash: commitmentHash,
+      encryption_version: 2,
     };
     if (opts.validFrom != null) body.valid_from = opts.validFrom;
     if (opts.validUntil != null) body.valid_until = opts.validUntil;
@@ -167,12 +175,15 @@ export class ValidPayClient {
       const k = await generateKey();
       keys.push(k);
       const plaintext = JSON.stringify(item.payload);
-      const itemEncryptedPayload = await encrypt(plaintext, k);
+      // M-5: bind document_type + validity window as AAD per item.
+      const itemAad = buildAad(item.documentType, item.validFrom, item.validUntil);
+      const itemEncryptedPayload = await encrypt(plaintext, k, itemAad);
       const reqItem: Record<string, unknown> = {
         document_type: item.documentType,
         encrypted_payload: itemEncryptedPayload,
         // Commitment v2: hash the ciphertext, not the plaintext (C-1).
         commitment_hash: await computeCommitmentHash(itemEncryptedPayload),
+        encryption_version: 2,
       };
       if (item.validFrom != null) reqItem.valid_from = item.validFrom;
       if (item.validUntil != null) reqItem.valid_until = item.validUntil;
@@ -253,7 +264,8 @@ export class ValidPayClient {
 
     // Commitment check over the ciphertext (C-1); legacy v1 skips.
     const integrityVerified = await this.checkCommitmentHash(data);
-    const decrypted = await decrypt(data.encrypted_payload, key);
+    // M-5: reconstruct the AAD for v2 intents.
+    const decrypted = await decrypt(data.encrypted_payload, key, this.aadFor(data));
     const payload = parseJsonOrThrow(decrypted);
 
     return {
@@ -287,7 +299,9 @@ export class ValidPayClient {
     const fullKey = await generateKey();
     const [shareA, shareB] = splitKey(fullKey);
     const plaintext = JSON.stringify(payload);
-    const encryptedPayload = await encrypt(plaintext, fullKey);
+    // M-5: bind document_type + validity window as AAD.
+    const aad = buildAad(documentType, opts.validFrom, opts.validUntil);
+    const encryptedPayload = await encrypt(plaintext, fullKey, aad);
     // Commitment v2: hash the ciphertext, not the plaintext (C-1).
     const commitmentHash = await computeCommitmentHash(encryptedPayload);
 
@@ -295,6 +309,7 @@ export class ValidPayClient {
       document_type: documentType,
       encrypted_payload: encryptedPayload,
       commitment_hash: commitmentHash,
+      encryption_version: 2,
       split_key: true,
       key_fragment_b: shareB,
     };
@@ -366,7 +381,8 @@ export class ValidPayClient {
     // Commitment check over the ciphertext (C-1); legacy v1 skips.
     const integrityVerified = await this.checkCommitmentHash(data);
     const fullKey = combineKeyShares(shareA, shareB);
-    const decrypted = await decrypt(data.encrypted_payload, fullKey);
+    // M-5: reconstruct the AAD for v2 intents.
+    const decrypted = await decrypt(data.encrypted_payload, fullKey, this.aadFor(data));
     const payload = parseJsonOrThrow(decrypted);
 
     return {
@@ -695,6 +711,16 @@ export class ValidPayClient {
   // ---------------------------------------------------------------------------
   // Internal helpers
   // ---------------------------------------------------------------------------
+
+  /**
+   * AAD to pass to decrypt (Prompt 097 M-5). v2 intents reconstruct it from
+   * the server-returned metadata so an altered document_type or validity
+   * window fails the GCM tag check. undefined for legacy v1.
+   */
+  private aadFor(data: IntentApiResponse): string | undefined {
+    if ((data.encryption_version ?? 1) < 2) return undefined;
+    return buildAad(data.document_type ?? '', data.valid_from, data.valid_until);
+  }
 
   /**
    * Version-aware commitment check (Prompt 097 C-1). v2 commitments are

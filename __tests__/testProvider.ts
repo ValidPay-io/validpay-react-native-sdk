@@ -12,19 +12,20 @@ export class NodeCryptoProvider implements CryptoProvider {
     return new Uint8Array(nodeCrypto.randomBytes(length));
   }
 
-  async encrypt(plaintext: Uint8Array, key: Uint8Array): Promise<string> {
+  async encrypt(plaintext: Uint8Array, key: Uint8Array, aad?: Uint8Array): Promise<string> {
     const iv = nodeCrypto.randomBytes(IV_BYTES);
     const cipher = nodeCrypto.createCipheriv(
       'aes-256-gcm',
       Buffer.from(key),
       iv,
     );
+    if (aad) cipher.setAAD(Buffer.from(aad));
     const ct = Buffer.concat([cipher.update(Buffer.from(plaintext)), cipher.final()]);
     const tag = cipher.getAuthTag();
     return Buffer.concat([iv, tag, ct]).toString('base64');
   }
 
-  async decrypt(blob: string, key: Uint8Array): Promise<Uint8Array> {
+  async decrypt(blob: string, key: Uint8Array, aad?: Uint8Array): Promise<Uint8Array> {
     const buf = Buffer.from(blob, 'base64');
     if (buf.length < IV_BYTES + TAG_BYTES + 1) {
       throw new Error('Blob too short');
@@ -38,6 +39,7 @@ export class NodeCryptoProvider implements CryptoProvider {
       iv,
     );
     decipher.setAuthTag(tag);
+    if (aad) decipher.setAAD(Buffer.from(aad));
     const pt = Buffer.concat([decipher.update(ct), decipher.final()]);
     return new Uint8Array(pt);
   }

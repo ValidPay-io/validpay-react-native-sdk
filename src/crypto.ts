@@ -120,15 +120,18 @@ export async function decrypt(ciphertext: string, keyBase64: string): Promise<st
 }
 
 /**
- * SHA-256 hex of the UTF-8 plaintext (Hybrid Commitment Scheme, Patent A).
+ * SHA-256 hex over the *ciphertext* blob (commitment v2).
  *
- * The same hash recomputed at verification time proves the server hasn't
- * swapped the ciphertext — SHA-256 is one-way, so the blind server can't
- * forge a matching hash without the decryption key.
+ * Pass the base64 ValidPay wire blob from {@link encrypt} — NOT the
+ * plaintext. Hashing the ciphertext keeps the commitment safe to publish on
+ * the public verify endpoint: SHA-256(plaintext) over a low-entropy
+ * structured document can be brute-forced offline to recover contents
+ * without the key (Prompt 097 C-1). It still proves the server hasn't
+ * swapped the blob — the verifier recomputes SHA-256(ciphertext) and compares.
  */
-export async function computeCommitmentHash(plaintext: string): Promise<string> {
+export async function computeCommitmentHash(ciphertextB64: string): Promise<string> {
   const provider = getCryptoProvider();
-  return provider.sha256(utf8Encode(plaintext));
+  return provider.sha256(utf8Encode(ciphertextB64));
 }
 
 // ---------------------------------------------------------------------------

@@ -204,6 +204,39 @@ const result = await client.createBoundIntent(
 );
 ```
 
+### QR placement (`buildVerifyUrl` + `resolveQrRect`)
+
+A verifiable document needs a scannable QR — encoding the verify URL — placed on
+it. This SDK gives you the canonical placement contract, shared verbatim with
+the Node and Python SDKs and the developer console's "Try it" tool, so a
+position picked once maps to the exact same spot everywhere.
+
+```ts
+import { buildVerifyUrl } from '@validpay/react-native-sdk';
+import QRCode from 'react-native-qrcode-svg'; // your QR component of choice
+
+const url = buildVerifyUrl(retrievalId, key);  // key is base64url'd into the #fragment
+<QRCode value={url} size={160} />;
+```
+
+To stamp the QR onto a generated PDF, use the placement → points helper and hand
+the result to your PDF library (or do it server-side with `@validpay/node-sdk`'s
+`embedQr`, which mints the PDF for you):
+
+```ts
+import { resolveQrRect, type QrPlacement } from '@validpay/react-native-sdk';
+
+const placement: QrPlacement = { anchor: 'bottom-right', x: 36, y: 36, width: 90 };
+const { x, y, size } = resolveQrRect(placement, pageWidthPt, pageHeightPt); // bottom-left points
+```
+
+> **Why no on-device `embedQr`?** Editing PDF bytes on a phone isn't practical,
+> so React Native ships only the pure contract. Render the QR for display, or
+> seal the PDF where you build it. Keep the QR **≥ 72pt (1in)** so it scans once
+> printed (`MIN_RECOMMENDED_QR_PT`).
+
+`QrPlacement` fields: `anchor` (page corner — `top-left`/`top-right`/`bottom-left`/`bottom-right`, default `top-left`), `x`/`y` (insets from that corner), `width` (QR side), `units` (`pt`/`mm`/`in`, default `pt`), `page` (1-based).
+
 ### Errors
 
 Every SDK and API failure is thrown as `ValidPayError`:

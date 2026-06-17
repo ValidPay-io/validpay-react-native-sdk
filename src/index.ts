@@ -22,6 +22,18 @@ export {
   setCryptoProvider,
 } from './crypto';
 export { computeTimeLockStatus, validateTimeLock } from './timelock';
+export {
+  buildVerifyUrl,
+  resolveQrRect,
+  MIN_RECOMMENDED_QR_PT,
+} from './pdf';
+export type {
+  QrAnchor,
+  QrUnit,
+  QrPlacement,
+  ResolvedQrRect,
+  VerifyUrlOptions,
+} from './pdf';
 export type {
   CreateIntentResult,
   VerifyIntentResult,

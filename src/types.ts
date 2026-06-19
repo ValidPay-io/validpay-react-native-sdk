@@ -32,6 +32,10 @@ export interface VerifyIntentResult {
   validFrom: string | null;
   validUntil: string | null;
   timeLockStatus: 'valid' | 'not_yet_valid' | 'expired' | null;
+  /** Graded trust rung: 'none' < 'delegated' < 'domain' < 'business'. */
+  verificationLevel?: 'none' | 'delegated' | 'domain' | 'business';
+  /** Set when sealed on behalf of, via a platform (delegation); else null. */
+  delegatedBy?: { platform: string; platformLevel: 'domain' | 'business' } | null;
 }
 
 /**

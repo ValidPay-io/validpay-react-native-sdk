@@ -28,9 +28,22 @@ export interface ValidPayClientOptions {
   timeoutMs?: number;
 }
 
+/**
+ * Platform delegation (Fork B). Seal on behalf of one of the businesses your
+ * platform serves: `ref` is your own id for that business (the dedupe key —
+ * same ref rolls up), `name` is who the verifier sees. The verifier sees that
+ * business as the issuer, through your platform, at the `delegated` rung.
+ */
+export interface OnBehalfOf {
+  ref: string;
+  name: string;
+}
+
 export interface TimeLockOptions {
   validFrom?: string | null;
   validUntil?: string | null;
+  /** Seal on behalf of one of your businesses (platform delegation). */
+  onBehalfOf?: OnBehalfOf;
 }
 
 export interface CreateBoundIntentOptions {
@@ -47,6 +60,8 @@ export interface BatchIntentInput {
   payload: unknown;
   validFrom?: string | null;
   validUntil?: string | null;
+  /** Seal on behalf of one of your businesses (platform delegation). */
+  onBehalfOf?: OnBehalfOf;
 }
 
 interface IntentApiResponse {
@@ -73,6 +88,8 @@ interface IntentApiResponse {
   valid_until?: string | null;
   revoked_at?: string | null;
   revocation_reason?: string | null;
+  verification_level?: 'none' | 'delegated' | 'domain' | 'business';
+  delegated_by?: { platform: string; platform_level: 'domain' | 'business' } | null;
 }
 
 /**
@@ -126,6 +143,7 @@ export class ValidPayClient {
     };
     if (opts.validFrom != null) body.valid_from = opts.validFrom;
     if (opts.validUntil != null) body.valid_until = opts.validUntil;
+    if (opts.onBehalfOf != null) body.on_behalf_of = opts.onBehalfOf;
 
     const data = await this.request<{ retrieval_id?: string }>(
       'POST',
@@ -187,6 +205,7 @@ export class ValidPayClient {
       };
       if (item.validFrom != null) reqItem.valid_from = item.validFrom;
       if (item.validUntil != null) reqItem.valid_until = item.validUntil;
+      if (item.onBehalfOf != null) reqItem.on_behalf_of = item.onBehalfOf;
       requestItems.push(reqItem);
     }
 
@@ -279,6 +298,13 @@ export class ValidPayClient {
       validFrom: data.valid_from ?? null,
       validUntil: data.valid_until ?? null,
       timeLockStatus: computeTimeLockStatus(data.valid_from, data.valid_until),
+      verificationLevel: data.verification_level,
+      delegatedBy: data.delegated_by
+        ? {
+            platform: data.delegated_by.platform,
+            platformLevel: data.delegated_by.platform_level,
+          }
+        : null,
     };
   }
 
@@ -315,6 +341,7 @@ export class ValidPayClient {
     };
     if (opts.validFrom != null) body.valid_from = opts.validFrom;
     if (opts.validUntil != null) body.valid_until = opts.validUntil;
+    if (opts.onBehalfOf != null) body.on_behalf_of = opts.onBehalfOf;
 
     const data = await this.request<{ retrieval_id?: string }>(
       'POST',
@@ -396,6 +423,13 @@ export class ValidPayClient {
       validFrom: data.valid_from ?? null,
       validUntil: data.valid_until ?? null,
       timeLockStatus: computeTimeLockStatus(data.valid_from, data.valid_until),
+      verificationLevel: data.verification_level,
+      delegatedBy: data.delegated_by
+        ? {
+            platform: data.delegated_by.platform,
+            platformLevel: data.delegated_by.platform_level,
+          }
+        : null,
     };
   }
 
@@ -407,7 +441,7 @@ export class ValidPayClient {
     documentType: string,
     payload: Record<string, unknown>,
     disclosurePolicy: Record<string, string[]>,
-    opts: { splitKey?: boolean; validFrom?: string | null; validUntil?: string | null } = {},
+    opts: { splitKey?: boolean; validFrom?: string | null; validUntil?: string | null; onBehalfOf?: OnBehalfOf } = {},
   ): Promise<CreateIntentResult> {
     if (!documentType) {
       throw new ValidPayError('invalid_argument', 'documentType is required');
@@ -470,6 +504,7 @@ export class ValidPayClient {
     if (keyFragmentB != null) body.key_fragment_b = keyFragmentB;
     if (opts.validFrom != null) body.valid_from = opts.validFrom;
     if (opts.validUntil != null) body.valid_until = opts.validUntil;
+    if (opts.onBehalfOf != null) body.on_behalf_of = opts.onBehalfOf;
 
     const data = await this.request<{ retrieval_id?: string }>(
       'POST',
@@ -579,6 +614,13 @@ export class ValidPayClient {
       validFrom: data.valid_from ?? null,
       validUntil: data.valid_until ?? null,
       timeLockStatus: computeTimeLockStatus(data.valid_from, data.valid_until),
+      verificationLevel: data.verification_level,
+      delegatedBy: data.delegated_by
+        ? {
+            platform: data.delegated_by.platform,
+            platformLevel: data.delegated_by.platform_level,
+          }
+        : null,
     };
   }
 

@@ -129,6 +129,31 @@ client.verifySplitKeyIntent(retrievalId, shareA): Promise<VerifyIntentResult>
 document as you would the regular key. Share B stays on the server and is
 fetched at verify time.
 
+### Platform delegation — `onBehalfOf`
+
+If you integrate as a **platform** and seal on behalf of the businesses you
+serve, name the business on each seal. The verifier sees that business as the
+issuer ("who"), attributed *through* your platform ("through whom"), at the
+`delegated` trust rung. Those businesses never touch ValidPay, and ValidPay
+stays blind to the document contents.
+
+```ts
+const { retrievalId, key } = await client.createIntent(
+  'lease',
+  { unit: '4B', term: '12mo' },
+  { onBehalfOf: { ref: 'landlord_8675309', name: 'Smith Properties LLC' } },
+);
+
+const result = await client.verifyIntent(retrievalId, key);
+result.issuer;             // 'Smith Properties LLC'
+result.verificationLevel;  // 'delegated'
+result.delegatedBy;        // { platform: 'Your Platform', platformLevel: 'domain' }
+```
+
+Same `ref` ⇒ same tracked business (its documents and verification counts roll
+up). A sub-issuer surfaces as `delegated` only once **your** platform account is
+domain-verified.
+
 ### Selective disclosure (Patent E)
 
 ```ts

@@ -5,6 +5,24 @@ All notable changes to the ValidPay React Native SDK will be documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-06-19
+
+### Added
+
+- **Platform delegation — `onBehalfOf`** (Fork B). Platforms that seal on behalf
+  of the businesses they serve can name the business per seal: pass
+  `onBehalfOf: { ref, name }` in the options to `createIntent`,
+  `createFileIntent`, `createSelectiveIntent`, or per-item in
+  `createIntentBatch`. `ref` is your own id for the business (the dedupe key —
+  same `ref` rolls up); `name` is who the verifier sees. The verifier sees that
+  business as the issuer, attributed *through* your platform, at the `delegated`
+  trust rung. ValidPay stays blind to the document contents — identity only.
+- `verifyIntent` now surfaces `verificationLevel` (`none` < `delegated` <
+  `domain` < `business`) and `delegatedBy` (`{ platform, platformLevel }` or
+  `null`).
+
+> Requires the ValidPay API with platform-delegation support (live 2026-06-19).
+
 ## [1.0.1] - 2026-06-08
 
 ### Changed

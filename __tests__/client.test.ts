@@ -101,6 +101,16 @@ describe('createIntent', () => {
     expect(JSON.parse(decrypted)).toEqual({ payee: 'Alice', amount: 1500 });
   });
 
+  test('sends on_behalf_of for platform delegation', async () => {
+    pushResponse({ retrieval_id: 'vp_d' }, 201);
+    const c = newClient();
+    await c.createIntent('lease', { a: 1 }, {
+      onBehalfOf: { ref: 'cust_42', name: 'Smith Properties' },
+    });
+    const body = calls[0].body as Record<string, unknown>;
+    expect(body.on_behalf_of).toEqual({ ref: 'cust_42', name: 'Smith Properties' });
+  });
+
   test('passes through valid_from / valid_until', async () => {
     pushResponse({ retrieval_id: 'vp_a' }, 201);
     const c = newClient();
@@ -224,6 +234,26 @@ describe('verifyIntent', () => {
 
     const auth = calls[0].headers.Authorization;
     expect(auth).toBeUndefined();
+  });
+
+  test('surfaces verificationLevel + delegatedBy for a delegated issuer', async () => {
+    const { key, encrypted_payload, commitment_hash } = await buildActiveIntent({ a: 1 });
+    pushResponse({
+      intent_id: 'vp_d',
+      encrypted_payload,
+      commitment_hash,
+      commitment_version: 2,
+      issuer: 'Smith Properties',
+      issuer_verified: false,
+      registered_at: '2026-05-01T00:00:00Z',
+      status: 'active',
+      verification_level: 'delegated',
+      delegated_by: { platform: 'Acme Platform', platform_level: 'domain' },
+    });
+    const c = newClient();
+    const result = await c.verifyIntent('vp_d', key);
+    expect(result.verificationLevel).toBe('delegated');
+    expect(result.delegatedBy).toEqual({ platform: 'Acme Platform', platformLevel: 'domain' });
   });
 
   test('throws intent_revoked when status=revoked', async () => {

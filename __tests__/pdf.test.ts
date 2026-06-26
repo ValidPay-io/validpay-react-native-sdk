@@ -11,13 +11,13 @@ const H = 792; // US Letter, points
 describe('buildVerifyUrl', () => {
   it('builds the canonical /verify URL with the key in the fragment', () => {
     expect(buildVerifyUrl('abc123', 'deadbeef')).toBe(
-      'https://validpay.com/verify/abc123#key=deadbeef',
+      'https://verify.keyhalve.com/verify/abc123#key=deadbeef',
     );
   });
 
   it('base64url-encodes the key and percent-encodes the id', () => {
     expect(buildVerifyUrl('a/b c', 'K+K/m==')).toBe(
-      'https://validpay.com/verify/a%2Fb%20c#key=K-K_m',
+      'https://verify.keyhalve.com/verify/a%2Fb%20c#key=K-K_m',
     );
   });
 

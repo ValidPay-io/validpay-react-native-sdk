@@ -67,7 +67,7 @@ const UNIT_TO_PT: Record<QrUnit, number> = { pt: 1, mm: 72 / 25.4, in: 72 };
 export const MIN_RECOMMENDED_QR_PT = 72;
 
 export interface VerifyUrlOptions {
-  /** Web origin that serves `/verify`. Default `'https://validpay.com'`. */
+  /** Web origin that serves `/verify`. Default `'https://verify.keyhalve.com'`. */
   baseUrl?: string;
 }
 
@@ -97,7 +97,7 @@ export function buildVerifyUrl(
   if (!key) {
     throw new ValidPayError('invalid_argument', 'key is required');
   }
-  const base = (opts.baseUrl ?? 'https://validpay.com').replace(/\/+$/, '');
+  const base = (opts.baseUrl ?? 'https://verify.keyhalve.com').replace(/\/+$/, '');
   return `${base}/verify/${encodeURIComponent(retrievalId)}#key=${toBase64Url(key)}`;
 }
 

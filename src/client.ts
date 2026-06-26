@@ -10,7 +10,14 @@ import {
   encryptFields,
   generateKey,
   splitKey,
+  splitKeyPieces,
+  combineKeyPieces,
 } from './crypto';
+import {
+  fetchRailPiece,
+  KEYHALVE_RAIL_BASE_URL,
+  KEYHALVE_RAIL_PUBLIC_KEY_SPKI_B64,
+} from './rail';
 import { computeTimeLockStatus, validateTimeLock } from './timelock';
 import { compareBindingHashes, computeBindingHash } from './binding';
 import type {
@@ -26,6 +33,10 @@ export interface ValidPayClientOptions {
   apiKey: string;
   baseUrl?: string;
   timeoutMs?: number;
+  /** KeyHalve rail base URL (End-Cell verify). Defaults to https://rail.keyhalve.com. */
+  railBaseUrl?: string;
+  /** Pinned rail Ed25519 public key (SPKI DER, base64). Defaults to the live rail key. */
+  railPublicKeySpki?: string;
 }
 
 /**
@@ -81,6 +92,7 @@ interface IntentApiResponse {
    *  as AES-GCM AAD. Absent is treated as 1 (Prompt 097 M-5). */
   encryption_version?: number;
   split_key?: boolean;
+  end_cell?: boolean;
   selective_disclosure?: boolean;
   encrypted_key_map?: string | null;
   disclosure_policy?: string | null;
@@ -103,6 +115,8 @@ export class ValidPayClient {
   private readonly apiKey: string;
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
+  private readonly railBaseUrl: string;
+  private readonly railPublicKeySpki: string;
 
   constructor(options: ValidPayClientOptions) {
     if (!options || !options.apiKey) {
@@ -111,6 +125,8 @@ export class ValidPayClient {
     this.apiKey = options.apiKey;
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.railBaseUrl = options.railBaseUrl ?? KEYHALVE_RAIL_BASE_URL;
+    this.railPublicKeySpki = options.railPublicKeySpki ?? KEYHALVE_RAIL_PUBLIC_KEY_SPKI_B64;
   }
 
   // ---------------------------------------------------------------------------
@@ -159,6 +175,82 @@ export class ValidPayClient {
       );
     }
     return { retrievalId: data.retrieval_id, key };
+  }
+
+  /**
+   * Seal with End-Cell (CVCP Layer 6B): an n-of-n XOR split across ShareA (returned as
+   * `key`, embed in the QR) + one mandatory piece per holder (default: the KeyHalve rail
+   * + the platform). No single party can read or assemble the key. Requires API End-Cell
+   * issuance to be enabled.
+   */
+  async createEndCellIntent(
+    documentType: string,
+    payload: unknown,
+    opts: TimeLockOptions & { holders?: string[] } = {},
+  ): Promise<CreateIntentResult> {
+    if (!documentType) {
+      throw new ValidPayError('invalid_argument', 'documentType is required');
+    }
+    validateTimeLock(opts.validFrom, opts.validUntil);
+
+    const holders = opts.holders ?? ['keyhalve', 'platform'];
+    if (new Set(holders).size !== holders.length) {
+      throw new ValidPayError('invalid_argument', 'holders must be unique');
+    }
+    if (holders.filter((h) => h === 'keyhalve').length !== 1 || !holders.some((h) => h !== 'keyhalve')) {
+      throw new ValidPayError(
+        'invalid_argument',
+        'end_cell requires exactly one "keyhalve" rail share and >= 1 platform share',
+      );
+    }
+
+    const fullKey = await generateKey();
+    const parts = splitKeyPieces(fullKey, holders.length); // [shareA, piece_1, …]
+    const shareA = parts[0];
+    const pieces = holders.map((holder, i) => ({ holder, piece: parts[i + 1] }));
+
+    const aad = buildAad(documentType, opts.validFrom, opts.validUntil);
+    const encryptedPayload = await encrypt(JSON.stringify(payload), fullKey, aad);
+    const body: Record<string, unknown> = {
+      document_type: documentType,
+      encrypted_payload: encryptedPayload,
+      commitment_hash: await computeCommitmentHash(encryptedPayload),
+      encryption_version: 2,
+      end_cell: true,
+      pieces,
+    };
+    if (opts.validFrom != null) body.valid_from = opts.validFrom;
+    if (opts.validUntil != null) body.valid_until = opts.validUntil;
+    if (opts.onBehalfOf != null) body.on_behalf_of = opts.onBehalfOf;
+
+    const data = await this.request<{ retrieval_id?: string }>('POST', '/v1/intent', body, true);
+    if (!data?.retrieval_id) {
+      throw new ValidPayError('invalid_response', 'API response missing retrieval_id', { details: data });
+    }
+    return { retrievalId: data.retrieval_id, key: shareA };
+  }
+
+  /** Fetch the End-Cell PLATFORM share(s) from the API /fragment (rail share is separate). */
+  private async fetchPieces(retrievalId: string): Promise<string[]> {
+    const data = await this.request<{ pieces?: Record<string, string>; holders?: string[]; error?: string }>(
+      'GET',
+      `/v1/intent/${encodeURIComponent(retrievalId)}/fragment`,
+      null,
+      false,
+    );
+    if (data?.error) {
+      throw new ValidPayError(data.error, `Fragment retrieval failed: ${data.error}`, { details: data });
+    }
+    const pieces = data?.pieces;
+    if (!pieces || Object.keys(pieces).length === 0) {
+      throw new ValidPayError('missing_fragment', 'Server did not return End-Cell pieces', { details: data });
+    }
+    const order = data?.holders?.length ? data.holders : Object.keys(pieces);
+    const result = order.map((h) => pieces[h]);
+    if (result.some((p) => !p)) {
+      throw new ValidPayError('missing_fragment', 'An End-Cell piece was missing', { details: data });
+    }
+    return result;
   }
 
   async createIntentBatch(intents: BatchIntentInput[]): Promise<CreateIntentResult[]> {
@@ -273,7 +365,17 @@ export class ValidPayClient {
           'Use verifySelectiveIntent(retrievalId, key, role) instead of verifyIntent().',
       );
     }
-    if (data.split_key) {
+    // End-Cell (custody separation): platform share(s) from the API + the rail share
+    // from the independent KeyHalve rail (signature-verified vs the pinned key),
+    // XOR-combined with ShareA (`key`). Fails closed if either is missing.
+    let decryptionKey = key;
+    if (data.end_cell) {
+      const [platformPieces, railPiece] = await Promise.all([
+        this.fetchPieces(retrievalId),
+        fetchRailPiece(fetch, this.railBaseUrl, this.railPublicKeySpki, retrievalId),
+      ]);
+      decryptionKey = combineKeyPieces(key, [...platformPieces, railPiece]);
+    } else if (data.split_key) {
       throw new ValidPayError(
         'split_key_required',
         `Intent ${retrievalId} uses split-key protection. ` +
@@ -284,7 +386,7 @@ export class ValidPayClient {
     // Commitment check over the ciphertext (C-1); legacy v1 skips.
     const integrityVerified = await this.checkCommitmentHash(data);
     // M-5: reconstruct the AAD for v2 intents.
-    const decrypted = await decrypt(data.encrypted_payload, key, this.aadFor(data));
+    const decrypted = await decrypt(data.encrypted_payload, decryptionKey, this.aadFor(data));
     const payload = parseJsonOrThrow(decrypted);
 
     return {

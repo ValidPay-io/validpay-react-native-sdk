@@ -221,6 +221,49 @@ export function combineKeyShares(shareA: string, shareB: string): string {
   return bytesToBase64(out);
 }
 
+/**
+ * Split an AES-256 key for End-Cell (n-of-n XOR): `[shareA, piece_1, …]`. ShareA is
+ * the QR key; the pieces go to the server-side holders. The key is recovered as
+ * `shareA XOR piece_1 XOR … XOR piece_n`. Byte-identical to the other ValidPay SDKs
+ * and the verifier.
+ */
+export function splitKeyPieces(keyBase64: string, pieceCount: number): string[] {
+  if (!Number.isInteger(pieceCount) || pieceCount < 1) {
+    throw new ValidPayError('invalid_argument', 'pieceCount must be >= 1');
+  }
+  const keyBytes = decodeKey(keyBase64);
+  const shareA = getRandomValuesSync(new Uint8Array(KEY_BYTES));
+  const remainder = new Uint8Array(KEY_BYTES);
+  for (let i = 0; i < KEY_BYTES; i++) remainder[i] = keyBytes[i] ^ shareA[i];
+  const pieces: Uint8Array[] = [];
+  for (let p = 0; p < pieceCount - 1; p++) {
+    const piece = getRandomValuesSync(new Uint8Array(KEY_BYTES));
+    for (let i = 0; i < KEY_BYTES; i++) remainder[i] ^= piece[i];
+    pieces.push(piece);
+  }
+  pieces.push(remainder); // last piece absorbs the remainder
+  return [bytesToBase64(shareA), ...pieces.map((b) => bytesToBase64(b))];
+}
+
+/** Reconstruct an AES-256 key from ShareA + every server-side piece (XOR). */
+export function combineKeyPieces(shareA: string, pieces: string[]): string {
+  if (pieces.length < 1) {
+    throw new ValidPayError('invalid_argument', 'need at least one piece');
+  }
+  const out = base64ToBytes(shareA);
+  if (out.length !== KEY_BYTES) {
+    throw new ValidPayError('invalid_key', `ShareA must be ${KEY_BYTES} bytes`);
+  }
+  for (const pieceB64 of pieces) {
+    const piece = base64ToBytes(pieceB64);
+    if (piece.length !== KEY_BYTES) {
+      throw new ValidPayError('invalid_key', `Each piece must be ${KEY_BYTES} bytes`);
+    }
+    for (let i = 0; i < KEY_BYTES; i++) out[i] ^= piece[i];
+  }
+  return bytesToBase64(out);
+}
+
 // ---------------------------------------------------------------------------
 // Selective field disclosure (Patent E)
 // ---------------------------------------------------------------------------

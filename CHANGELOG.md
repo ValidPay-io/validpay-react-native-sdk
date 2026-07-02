@@ -5,6 +5,33 @@ All notable changes to the ValidPay React Native SDK will be documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-07-02
+
+### Added
+
+- **End-Cell issuance — `createEndCellIntent()`** (recommended). KeyHalve's
+  blind-rail flow: encrypts the payload locally and XOR-splits the AES key into
+  **ShareA** (returned as `key`, rides the QR) plus one share per holder
+  (`holders` defaults to `['keyhalve', 'platform']` → a 3-of-3 split). No
+  single party — not the platform, not KeyHalve — can read or reassemble the
+  key. Requires the API deployment to have End-Cell issuance enabled.
+- **Rail verify.** `verifyIntent` now detects End-Cell intents and fetches the
+  independent KeyHalve rail share alongside the platform share(s), verifying
+  the rail's Ed25519 signature against a **pinned** key (fail-closed) before
+  recombining in memory and decrypting. New client options `railBaseUrl` /
+  `railPublicKeySpki` override the rail endpoint and pinned key for staging.
+
+### Changed
+
+- **Canonical verify origin is now `https://verify.keyhalve.com`.**
+  `buildVerifyUrl` emits verify links on the canonical KeyHalve verifier
+  origin by default (base64url key in the `#` fragment).
+- README leads with End-Cell (recommended): End-Cell-first quick start, an
+  "End-Cell (recommended)" API section, and an explicit warning that this
+  SDK's `createIntent` is the legacy FULL-single-key flow (no key split at
+  all — unlike Node/Python, where `createIntent` defaults to 2-share
+  split-key).
+
 ## [1.3.0] - 2026-06-19
 
 ### Added

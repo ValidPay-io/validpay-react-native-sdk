@@ -3,6 +3,7 @@ import { configure } from '../src/index';
 import {
   buildAad,
   buildKeyMap,
+  combineKeyPieces,
   combineKeyShares,
   computeCommitmentHash,
   decrypt,
@@ -77,28 +78,29 @@ describe('ValidPayClient: constructor', () => {
 });
 
 describe('createIntent', () => {
-  test('encrypts locally, sends commitment hash, returns retrievalId + key', async () => {
-    pushResponse({ retrieval_id: 'vp_xyz' }, 201);
+  test('seals with End-Cell: three pieces, the anti-fake code kept (VP-052)', async () => {
+    pushResponse({ retrieval_id: 'vp_xyz', qr_mac: 'AbCd12-_' }, 201);
     const c = newClient();
-    const result = await c.createIntent('check', { payee: 'Alice', amount: 1500 });
+    const result = await c.createIntent('invoice', { number: 'INV-1', total: 1500 });
 
     expect(result.retrievalId).toBe('vp_xyz');
-    expect(typeof result.key).toBe('string');
+    expect(result.qrMac).toBe('AbCd12-_');
 
     const call = calls[0];
     expect(call.method).toBe('POST');
     expect(call.url).toBe('https://api.test/v1/intent');
     expect(call.headers.Authorization).toBe('Bearer vp_live_test');
     const body = call.body as Record<string, unknown>;
-    expect(body.document_type).toBe('check');
-    expect(typeof body.encrypted_payload).toBe('string');
-    expect(body.commitment_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(body.end_cell).toBe(true);
     expect(body.split_key).toBeUndefined();
+    expect(body.commitment_hash).toMatch(/^[0-9a-f]{64}$/);
+    const pieces = body.pieces as Array<{ holder: string; piece: string }>;
+    expect(pieces.map((p) => p.holder)).toEqual(['keyhalve', 'platform']);
 
-    // Round-trip the ciphertext to confirm the SDK encrypted what we passed.
-    // M-5: the blob is AAD-bound, so pass the same AAD the create call used.
-    const decrypted = await decrypt(body.encrypted_payload as string, result.key, buildAad('check'));
-    expect(JSON.parse(decrypted)).toEqual({ payee: 'Alice', amount: 1500 });
+    // ShareA XOR both pieces opens the encrypted copy.
+    const fullKey = combineKeyPieces(result.key, pieces.map((p) => p.piece));
+    const decrypted = await decrypt(body.encrypted_payload as string, fullKey, buildAad('invoice'));
+    expect(JSON.parse(decrypted)).toEqual({ number: 'INV-1', total: 1500 });
   });
 
   test('sends on_behalf_of for platform delegation', async () => {
@@ -156,48 +158,12 @@ describe('createIntent', () => {
 });
 
 describe('createIntentBatch', () => {
-  test('rejects empty array', async () => {
+  test('is retired with a plain message, and sends nothing', async () => {
     const c = newClient();
-    await expect(c.createIntentBatch([])).rejects.toThrow(ValidPayError);
-  });
-
-  test('rejects > 100 items', async () => {
-    const c = newClient();
-    const items = Array.from({ length: 101 }, () => ({ documentType: 'check', payload: {} }));
-    await expect(c.createIntentBatch(items)).rejects.toThrow(/100/);
-  });
-
-  test('preserves order: results[i].key matches intents[i]', async () => {
-    pushResponse({ results: [{ retrieval_id: 'vp_1' }, { retrieval_id: 'vp_2' }] }, 201);
-    const c = newClient();
-    const results = await c.createIntentBatch([
-      { documentType: 'check', payload: { i: 0 } },
-      { documentType: 'check', payload: { i: 1 } },
-    ]);
-    expect(results.map((r) => r.retrievalId)).toEqual(['vp_1', 'vp_2']);
-
-    const body = calls[0].body as { intents: Array<Record<string, unknown>> };
-    expect(body.intents).toHaveLength(2);
-    const decrypted0 = await decrypt(
-      body.intents[0].encrypted_payload as string,
-      results[0].key,
-      buildAad('check'),
-    );
-    expect(JSON.parse(decrypted0)).toEqual({ i: 0 });
-  });
-
-  test('throws on bad item time-lock', async () => {
-    const c = newClient();
-    await expect(
-      c.createIntentBatch([
-        {
-          documentType: 'x',
-          payload: {},
-          validFrom: '2026-12-31T00:00:00Z',
-          validUntil: '2026-01-01T00:00:00Z',
-        },
-      ]),
-    ).rejects.toThrow(/intents\[0\]/);
+    await expect(c.createIntentBatch([{ documentType: 'x', payload: {} }])).rejects.toMatchObject({
+      code: 'retired',
+    });
+    expect(calls).toHaveLength(0);
   });
 });
 
@@ -337,19 +303,10 @@ describe('verifyIntent', () => {
 });
 
 describe('split-key flow', () => {
-  test('createSplitKeyIntent sends key_fragment_b and returns Share A', async () => {
-    pushResponse({ retrieval_id: 'vp_split' }, 201);
+  test('createSplitKeyIntent is retired (old two-share documents still verify below)', async () => {
     const c = newClient();
-    const result = await c.createSplitKeyIntent('check', { secret: 1 });
-    const body = calls[0].body as Record<string, unknown>;
-    expect(body.split_key).toBe(true);
-    expect(typeof body.key_fragment_b).toBe('string');
-    expect(typeof result.key).toBe('string');
-
-    // Reconstruct the master key from Share A + fragment B, decrypt the body.
-    const fullKey = combineKeyShares(result.key, body.key_fragment_b as string);
-    const decrypted = await decrypt(body.encrypted_payload as string, fullKey, buildAad('check'));
-    expect(JSON.parse(decrypted)).toEqual({ secret: 1 });
+    await expect(c.createSplitKeyIntent('check', { secret: 1 })).rejects.toMatchObject({ code: 'retired' });
+    expect(calls).toHaveLength(0);
   });
 
   test('verifySplitKeyIntent fetches fragment, combines, decrypts', async () => {
@@ -394,30 +351,12 @@ describe('split-key flow', () => {
 });
 
 describe('selective disclosure flow', () => {
-  test('createSelectiveIntent: per-field encryption + role policy', async () => {
-    pushResponse({ retrieval_id: 'vp_sel' }, 201);
-    const c = newClient();
-    const result = await c.createSelectiveIntent(
-      'check',
-      { name: 'Alice', amount: 1500, memo: 'rent' },
-      { bank: ['amount'], auditor: ['amount', 'name'] },
-    );
-    const body = calls[0].body as Record<string, unknown>;
-    expect(body.selective_disclosure).toBe(true);
-    expect(typeof body.encrypted_key_map).toBe('string');
-    expect(typeof body.disclosure_policy).toBe('string');
-    expect(typeof result.key).toBe('string');
-  });
-
-  test('rejects role with field not in payload', async () => {
+  test('createSelectiveIntent is retired (old per-field documents still verify below)', async () => {
     const c = newClient();
     await expect(
-      c.createSelectiveIntent(
-        'check',
-        { amount: 100 },
-        { bank: ['nonexistent'] },
-      ),
-    ).rejects.toThrow(/not found/);
+      c.createSelectiveIntent('check', { amount: 1 }, { bank: ['amount'] }),
+    ).rejects.toMatchObject({ code: 'retired' });
+    expect(calls).toHaveLength(0);
   });
 
   test('verifySelectiveIntent: bank role redacts non-amount fields', async () => {
@@ -473,8 +412,8 @@ describe('selective disclosure flow', () => {
 });
 
 describe('createBoundIntent', () => {
-  test('embeds _binding_hash + _binding_threshold in the payload', async () => {
-    pushResponse({ retrieval_id: 'vp_b' }, 201);
+  test('embeds _binding_hash + _binding_threshold and seals with End-Cell', async () => {
+    pushResponse({ retrieval_id: 'vp_b', qr_mac: 'AbCd12-_' }, 201);
     const c = newClient();
     // 8x8 grayscale = 64 bytes
     const img = new Uint8Array(64).map((_, i) => (i % 2 === 0 ? 0 : 255));
@@ -482,12 +421,22 @@ describe('createBoundIntent', () => {
       threshold: 7,
     });
     const body = calls[0].body as Record<string, unknown>;
-    const decrypted = await decrypt(body.encrypted_payload as string, result.key, buildAad('check'));
-    const obj = JSON.parse(decrypted);
+    const pieces = body.pieces as Array<{ piece: string }>;
+    const fullKey = combineKeyPieces(result.key, pieces.map((p) => p.piece));
+    const obj = JSON.parse(await decrypt(body.encrypted_payload as string, fullKey, buildAad('check')));
     expect(obj.amount).toBe(100);
     expect(obj._binding_hash).toMatch(/^[0-9a-f]{16}$/);
     expect(obj._binding_threshold).toBe(7);
   });
+
+  test('its split-key / selective options are retired', async () => {
+    const c = newClient();
+    const img = new Uint8Array(64);
+    await expect(c.createBoundIntent('check', { a: 1 }, img, { splitKey: true })).rejects.toMatchObject({
+      code: 'retired',
+    });
+  });
+
 });
 
 describe('revocation methods', () => {

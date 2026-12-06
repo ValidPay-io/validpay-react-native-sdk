@@ -68,7 +68,7 @@ function utf8Encode(s: string): Uint8Array {
   return new TextEncoder().encode(s);
 }
 
-function utf8Decode(b: Uint8Array): string {
+export function utf8Decode(b: Uint8Array): string {
   return new TextDecoder('utf-8', { fatal: false }).decode(b);
 }
 
@@ -129,6 +129,18 @@ export async function decrypt(
     aad ? utf8Encode(aad) : undefined,
   );
   return utf8Decode(plaintextBytes);
+}
+
+/** Decrypt a ValidPay-format base64 blob to raw bytes (a sealed file:
+ *  PDF, image, ...). {@link decrypt} is the UTF-8 text form. */
+export async function decryptBytes(
+  ciphertext: string,
+  keyBase64: string,
+  aad?: string,
+): Promise<Uint8Array> {
+  const provider = getCryptoProvider();
+  const key = decodeKey(keyBase64);
+  return provider.decrypt(ciphertext, key, aad ? utf8Encode(aad) : undefined);
 }
 
 /**

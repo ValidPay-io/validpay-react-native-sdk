@@ -69,6 +69,9 @@ export const MIN_RECOMMENDED_QR_PT = 72;
 export interface VerifyUrlOptions {
   /** Web origin that serves `/verify`. Default `'https://verify.keyhalve.com'`. */
   baseUrl?: string;
+  /** The seal result's one-time anti-fake code (`qrMac`). The document does
+   *  not open without it. */
+  qrMac?: string;
 }
 
 /** base64 → base64url. Phone scanners + share-sheets mangle `+`, `/`, and `=`
@@ -97,8 +100,15 @@ export function buildVerifyUrl(
   if (!key) {
     throw new ValidPayError('invalid_argument', 'key is required');
   }
+  if (opts.qrMac !== undefined && !/^[A-Za-z0-9_-]{8,16}$/.test(opts.qrMac)) {
+    throw new ValidPayError(
+      'invalid_argument',
+      "qrMac must be the seal result's qrMac (8-16 characters of A-Z a-z 0-9 _ -)",
+    );
+  }
   const base = (opts.baseUrl ?? 'https://verify.keyhalve.com').replace(/\/+$/, '');
-  return `${base}/verify/${encodeURIComponent(retrievalId)}#key=${toBase64Url(key)}`;
+  const query = opts.qrMac ? `?m=${encodeURIComponent(opts.qrMac)}` : '';
+  return `${base}/verify/${encodeURIComponent(retrievalId)}${query}#key=${toBase64Url(key)}`;
 }
 
 /**

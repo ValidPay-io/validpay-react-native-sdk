@@ -6,13 +6,12 @@ export type {
   BatchIntentInput,
 } from './client';
 export { ValidPayError } from './errors';
-export { OfflineCache } from './offline';
-export type { CacheOptions } from './offline';
 export { computeBindingHash, compareBindingHashes } from './binding';
 export {
   generateKey,
   encrypt,
   decrypt,
+  decryptBytes,
   computeCommitmentHash,
   splitKey,
   combineKeyShares,
@@ -37,7 +36,6 @@ export type {
 export type {
   CreateIntentResult,
   VerifyIntentResult,
-  OfflineVerifyResult,
   BindingComparisonResult,
   CryptoProvider,
   ConfigureOptions,

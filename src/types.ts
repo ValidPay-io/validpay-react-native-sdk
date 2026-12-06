@@ -8,6 +8,9 @@
 export interface CreateIntentResult {
   retrievalId: string;
   key: string;
+  /** The one-time anti-fake code the KeyHalve rail issues at sealing. The
+   *  verify URL must carry it (`?m=`) or the document does not open. */
+  qrMac?: string;
 }
 
 /**
@@ -24,6 +27,16 @@ export interface CreateIntentResult {
 export interface VerifyIntentResult {
   intentId: string;
   payload: any;
+  /** 'json' for a JSON payload; 'document' for a sealed FILE (then `document`
+   *  carries its bytes and description). */
+  payloadKind?: 'json' | 'document';
+  document?: {
+    contentType: string | null;
+    byteSize: number;
+    declaredByteSize: number | null;
+    sha256: string;
+    bytes: Uint8Array;
+  };
   issuer: string;
   issuerVerified: boolean;
   registeredAt: string;
@@ -36,24 +49,6 @@ export interface VerifyIntentResult {
   verificationLevel?: 'none' | 'delegated' | 'domain' | 'business';
   /** Set when sealed on behalf of, via a platform (delegation); else null. */
   delegatedBy?: { platform: string; platformLevel: 'domain' | 'business' } | null;
-}
-
-/**
- * Result of an offline verification against the local cache.
- */
-export interface OfflineVerifyResult {
-  retrievalId: string;
-  payload: any;
-  issuer: string | null;
-  status: string;
-  integrityVerified: boolean;
-  offline: true;
-  cachedAt: number | null;
-  lastOnlineCheck: number | null;
-  stale: boolean;
-  validFrom: string | null;
-  validUntil: string | null;
-  timeLockStatus: 'valid' | 'not_yet_valid' | 'expired' | null;
 }
 
 /**

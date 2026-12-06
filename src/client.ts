@@ -212,11 +212,16 @@ export class ValidPayClient {
       throw new ValidPayError('invalid_response', 'API response missing retrieval_id', { details: data });
     }
     // The anti-fake code is issued ONCE, here; the document does not open without it.
-    return {
-      retrievalId: data.retrieval_id,
-      key: shareA,
-      ...(typeof data.qr_mac === 'string' && data.qr_mac ? { qrMac: data.qr_mac } : {}),
-    };
+    // Second reader on the kits: a 201 without it fails loudly, never a URL with no ?m=.
+    if (typeof data.qr_mac !== 'string' || !QR_MAC_RE.test(data.qr_mac)) {
+      throw new ValidPayError(
+        'qr_mac_missing',
+        `The API sealed ${data.retrieval_id} but returned no anti-fake code (qr_mac), so no verify URL ` +
+          'can be built for it. Revoke it (revokeIntent) and seal again; if this repeats, contact ValidPay support.',
+        { details: { retrievalId: data.retrieval_id } },
+      );
+    }
+    return { retrievalId: data.retrieval_id, key: shareA, qrMac: data.qr_mac };
   }
 
   /** Fetch the End-Cell PLATFORM share(s) from the API /fragment (rail share is separate). */

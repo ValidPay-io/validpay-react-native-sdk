@@ -104,7 +104,7 @@ describe('createIntent', () => {
   });
 
   test('sends on_behalf_of for platform delegation', async () => {
-    pushResponse({ retrieval_id: 'vp_d' }, 201);
+    pushResponse({ retrieval_id: 'vp_d', qr_mac: 'AbCd12-_' }, 201);
     const c = newClient();
     await c.createIntent('lease', { a: 1 }, {
       onBehalfOf: { ref: 'cust_42', name: 'Smith Properties' },
@@ -114,7 +114,7 @@ describe('createIntent', () => {
   });
 
   test('passes through valid_from / valid_until', async () => {
-    pushResponse({ retrieval_id: 'vp_a' }, 201);
+    pushResponse({ retrieval_id: 'vp_a', qr_mac: 'AbCd12-_' }, 201);
     const c = newClient();
     const past = '2026-01-01T00:00:00Z';
     const future = '2026-12-31T23:59:59Z';

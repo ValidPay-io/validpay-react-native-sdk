@@ -187,6 +187,12 @@ server-side with the Node SDK's `sealDocument`.
 Every SDK and API failure is a `ValidPayError` with `code` (for example
 `not_found`, `unauthorized`, `integrity_failure`, `qr_mac_required`,
 `qr_mac_invalid`, `retired`), `status` (when the API answered) and `details`.
+`details` never carries key material: pieces, fragments and signatures are
+shown as `"[withheld]"`.
+
+`qr_mac_missing` means the API sealed the document but returned no anti-fake
+code, so no working verify URL can be built: revoke `details.retrievalId` and
+seal again.
 
 ## Upgrading from 1.4
 

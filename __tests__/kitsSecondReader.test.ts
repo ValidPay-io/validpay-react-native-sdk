@@ -118,3 +118,15 @@ test('an error never carries a key piece: details withhold key material at any d
   });
   expect(new ValidPayError('x', 'y', { details: 'text' }).details).toBe('text');
 });
+
+test.each([undefined, '', 'short', 'has spaces in it!'])('a seal whose 201 has no valid anti-fake code (%p) fails loudly: qr_mac_missing', async (bad) => {
+  const { client } = loadKit();
+  const body: Record<string, unknown> = { retrieval_id: 'vp_nomac' };
+  if (bad !== undefined) body.qr_mac = bad;
+  responses.push({ status: 201, body });
+  const c = new client.ValidPayClient({ apiKey: 'vp_live_test', baseUrl: 'https://api.test' });
+  const err = (await c.createIntent('invoice', { n: 1 }).catch((e: unknown) => e)) as { code: string; message: string; details: unknown };
+  expect(err.code).toBe('qr_mac_missing');
+  expect(err.message).toContain('vp_nomac');
+  expect(err.details).toEqual({ retrievalId: 'vp_nomac' });
+});

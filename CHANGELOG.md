@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A seal takes its random bytes from the configured crypto provider; nothing
   else needs installing.
 - `verifySplitKeyIntent` accepts the base64url key a verify link carries.
+- **A seal whose answer carries no anti-fake code now throws**
+  `ValidPayError('qr_mac_missing')`, naming the sealed `retrievalId` (revoke
+  it and seal again), instead of returning a result whose verify URL would
+  stop opening.
+- `ValidPayError.details` never carries key material: pieces, fragments and
+  signatures are shown as `"[withheld]"`.
 - The rail call has a time limit.
 
 ### Removed

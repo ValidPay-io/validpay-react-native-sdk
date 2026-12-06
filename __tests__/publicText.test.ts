@@ -47,3 +47,13 @@ test('the README says a revoked document throws intent_revoked', () => {
   expect(readme).toContain('intent_revoked');
   expect(readme).not.toMatch(/answer says `revoked`/);
 });
+
+// Second reader on the kits: nothing of the removed offline cache is left
+// (its AsyncStorage peer dependency, a test mock or a mapping to it).
+test('no AsyncStorage is left in the package or its test setup', () => {
+  const pkg = readFileSync(join(root, 'package.json'), 'utf8');
+  const jestConfig = readFileSync(join(root, 'jest.config.js'), 'utf8');
+  expect(pkg).not.toMatch(/async-storage/i);
+  expect(jestConfig).not.toMatch(/async-storage|asyncStorage/i);
+  expect(readdirSync(join(root, '__tests__')).join(' ')).not.toMatch(/__mocks__/);
+});

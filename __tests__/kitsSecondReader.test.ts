@@ -102,3 +102,19 @@ test('item 7: verifySplitKeyIntent accepts the base64url key of a verify link, w
   const result = await c.verifySplitKeyIntent('vp_sp', shareAUrl);
   expect(result.payload).toEqual({ n: 7 });
 });
+
+test('an error never carries a key piece: details withhold key material at any depth', () => {
+  const { ValidPayError } = require('../src/errors') as typeof import('../src/errors');
+  const e = new ValidPayError('missing_fragment', 'An End-Cell piece was missing', {
+    details: { intent_id: 'vp_1', pieces: { platform: 'QUFBQQ==' }, list: [{ fragment_b: 'F', ok: 1 }], holder: 'x', piece: 'P', sig: 'S' },
+  });
+  expect(e.details).toEqual({
+    intent_id: 'vp_1',
+    pieces: '[withheld]',
+    list: [{ fragment_b: '[withheld]', ok: 1 }],
+    holder: 'x',
+    piece: '[withheld]',
+    sig: '[withheld]',
+  });
+  expect(new ValidPayError('x', 'y', { details: 'text' }).details).toBe('text');
+});

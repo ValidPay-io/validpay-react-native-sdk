@@ -362,7 +362,7 @@ export class ValidPayClient {
   }
 
   // ---------------------------------------------------------------------------
-  // Split-key (Patent C)
+  // Two-share documents (sealed before 2026-07-22)
   // ---------------------------------------------------------------------------
 
   /** Retired: the API refuses two-share seals since 2026-07-22. Old ones
@@ -452,7 +452,7 @@ export class ValidPayClient {
   }
 
   // ---------------------------------------------------------------------------
-  // Selective disclosure (Patent E)
+  // Per-field documents (sealed before 2026-07-22)
   // ---------------------------------------------------------------------------
 
   /** Retired: per-field seals are not End-Cell seals, the only kind the API
@@ -570,7 +570,7 @@ export class ValidPayClient {
   }
 
   // ---------------------------------------------------------------------------
-  // Physical medium binding (Patent G)
+  // Picture hash of a zone of the paper
   // ---------------------------------------------------------------------------
 
   async createBoundIntent(
@@ -639,7 +639,7 @@ export class ValidPayClient {
   }
 
   // ---------------------------------------------------------------------------
-  // Revocation (Patent H)
+  // Revocation
   // ---------------------------------------------------------------------------
 
   async revokeIntent(

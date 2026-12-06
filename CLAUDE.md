@@ -10,7 +10,7 @@ npm run lint
 ```
 
 ## Facts
-- `main` and npm are both at **1.4.0**.
+- npm is at **1.4.0** (whose createIntent() the API refuses). `main` carries **1.5.0**, prepared and not published: publishing is the maintainer's decision. `createIntent()` seals with End-Cell and returns `qrMac`, which the verify URL must carry.
 - The QR placement contract (size, quiet zone, position, label) is **byte-identical across the Node, Python and React Native SDKs and the ValidPay website**. A placement change lands in all four or in none — a QR that renders differently here breaks verification parity for documents already printed.
 - Verification URLs point at the canonical verification origin; never hardcode an alternative host in examples.
 

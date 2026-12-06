@@ -183,7 +183,7 @@ export async function computeCommitmentHash(ciphertextB64: string): Promise<stri
 }
 
 // ---------------------------------------------------------------------------
-// Split-key (Patent C) — XOR-based 2-of-2 secret sharing.
+// Two-share keys (XOR 2-of-2): kept to open documents sealed before 2026-07-22.
 // Synchronous: combineKeyShares needs no entropy at all; splitKey relies on
 // globalThis.crypto.getRandomValues, which is available on every modern JS
 // runtime (Node 19+, browsers, RN with `react-native-get-random-values`).
@@ -277,7 +277,7 @@ export function combineKeyPieces(shareA: string, pieces: string[]): string {
 }
 
 // ---------------------------------------------------------------------------
-// Selective field disclosure (Patent E)
+// Per-field encryption (documents sealed before 2026-07-22)
 // ---------------------------------------------------------------------------
 
 /**

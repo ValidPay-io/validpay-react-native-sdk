@@ -5,6 +5,33 @@ All notable changes to the ValidPay React Native SDK will be documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - unreleased (prepared; publishing is on Mike's word)
+
+### Changed
+
+- **`createIntent()` seals with End-Cell** (the three-way key split). 1.4.0's
+  `createIntent()` sent a single-key seal, which the API has refused since
+  2026-07-22.
+- **The anti-fake code is kept and used.** Seal results carry `qrMac`;
+  `buildVerifyUrl(..., { qrMac })` puts it in the URL; `verifyIntent(id, key,
+  { qrMac })` sends it to the rail. The rail's verdicts surface as
+  `qr_mac_required` / `qr_mac_invalid`.
+- `verifyIntent` checks the rail's content binding, accepts the base64url key a
+  verify link carries, and returns a sealed file (for example a PDF from the
+  dashboard) as `payloadKind: 'document'` with its bytes; 1.4.0 failed on it.
+- The rail call has a time limit.
+- `react-native-get-random-values` is needed for every seal.
+
+### Removed
+
+- `OfflineCache` (it kept the server's key piece in plain app storage and
+  reported revoked documents as active).
+- Retired, throwing `ValidPayError('retired')`: `createIntentBatch`,
+  `createSplitKeyIntent`, `createSelectiveIntent`, and `createBoundIntent`'s
+  `splitKey` / `selective` options. Documents sealed with them still verify.
+- Earlier entries below use words ValidPay no longer uses for the product;
+  they are kept as history.
+
 ## [1.4.0] - 2026-07-02
 
 ### Added

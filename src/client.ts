@@ -14,6 +14,7 @@ import {
   generateKey,
   splitKey,
   splitKeyPieces,
+  splitKeyPiecesWithProvider,
   combineKeyPieces,
 } from './crypto';
 import {
@@ -182,7 +183,8 @@ export class ValidPayClient {
     }
 
     const fullKey = await generateKey();
-    const parts = splitKeyPieces(fullKey, holders.length); // [shareA, piece_1, …]
+    // The provider's random bytes (second reader on the kits, item 7).
+    const parts = await splitKeyPiecesWithProvider(fullKey, holders.length); // [shareA, piece_1, …]
     const shareA = parts[0];
     const pieces = holders.map((holder, i) => ({ holder, piece: parts[i + 1] }));
 
@@ -325,7 +327,7 @@ export class ValidPayClient {
     } else if (data.split_key) {
       throw new ValidPayError(
         'split_key_required',
-        `Intent ${retrievalId} uses split-key protection. ` +
+        `Intent ${retrievalId} is an older two-share document. ` +
           'Use verifySplitKeyIntent(retrievalId, shareA) instead of verifyIntent().',
       );
     }
@@ -378,6 +380,9 @@ export class ValidPayClient {
   async verifySplitKeyIntent(retrievalId: string, shareA: string): Promise<VerifyIntentResult> {
     if (!retrievalId) throw new ValidPayError('invalid_argument', 'retrievalId is required');
     if (!shareA) throw new ValidPayError('invalid_argument', 'shareA is required');
+    // A verify link carries the key as base64url; accept it as given, with or
+    // without Buffer (second reader on the kits, item 7).
+    shareA = fromBase64Url(shareA);
 
     const data = await this.request<IntentApiResponse>(
       'GET',

@@ -21,23 +21,13 @@ others.
 ## Installation
 
 ```bash
-npm install @validpay/react-native-sdk react-native-get-random-values
+npm install @validpay/react-native-sdk
 ```
 
-## Setup
+## Setup: a crypto backend
 
-### 1. Random bytes
-
-Import the polyfill once at app entry. Sealing splits the key with
-synchronous random bytes (`globalThis.crypto.getRandomValues`):
-
-```ts
-import 'react-native-get-random-values';
-```
-
-### 2. A crypto backend
-
-React Native has no Web Crypto. Apps choose their own AES-256-GCM
+React Native has no Web Crypto. Sealing takes its random bytes from the
+provider's `getRandomBytes`, so nothing else needs installing. Apps choose their own AES-256-GCM
 implementation (`react-native-quick-crypto`, `expo-crypto` plus a GCM library,
 ...) and inject it once at startup; the SDK bundles no native module.
 
@@ -207,8 +197,9 @@ Every SDK and API failure is a `ValidPayError` with `code` (for example
 - Retired (they throw `ValidPayError` code `retired`): `createIntentBatch`,
   `createSplitKeyIntent`, `createSelectiveIntent`, and `createBoundIntent`'s
   `splitKey` / `selective` options.
-- `OfflineCache` is removed.
-- `react-native-get-random-values` is now needed for every seal.
+- `OfflineCache` is removed (and with it the optional AsyncStorage peer
+  dependency).
+- A seal uses the crypto provider's random bytes; no polyfill is needed.
 
 ## License
 

@@ -155,7 +155,8 @@ await client.reinstateIntent('vp_abc123', 'Revoked by mistake');
 const history = await client.getRevocationHistory('vp_abc123');
 ```
 
-A revoked document's verify answer says `revoked` and carries no document.
+Verifying a revoked document throws `ValidPayError` with code `intent_revoked`;
+no document is returned.
 
 ### Picture hash of a zone of the paper
 

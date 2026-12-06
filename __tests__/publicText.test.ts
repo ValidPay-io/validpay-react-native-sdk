@@ -31,3 +31,11 @@ test('the README quick start carries the anti-fake code', () => {
   const readme = readFileSync(join(root, 'README.md'), 'utf8');
   expect(readme).toContain('{ qrMac: sealed.qrMac }');
 });
+
+// verifyIntent throws intent_revoked for a revoked document
+// (__tests__/client.test.ts "throws intent_revoked when status=revoked").
+test('the README says a revoked document throws intent_revoked', () => {
+  const readme = readFileSync(join(root, 'README.md'), 'utf8');
+  expect(readme).toContain('intent_revoked');
+  expect(readme).not.toMatch(/answer says `revoked`/);
+});

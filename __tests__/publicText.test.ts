@@ -14,11 +14,19 @@ const BANNED = [
   /bank[- ]grade/i,
   /military/i,
   /MiLu|MILU-PAT/,
+  // Second reader on the kits (item 2): error messages and comments too.
+  /split[- ]key\b(?!_)/i, // the wire code `split_key_required` is a name, not a claim
+  /only ever sees/i,
+  /never sees/i,
+  /\bMike\b/,
+  /publishing is on/i,
 ];
 
 const files = [
   'README.md',
   'package.json',
+  // Second reader on the kits (item 2): the CHANGELOG is public too.
+  'CHANGELOG.md',
   ...readdirSync(join(root, 'src')).map((f) => join('src', f)),
 ];
 

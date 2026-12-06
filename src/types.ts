@@ -1,7 +1,7 @@
 /**
  * Result of creating an intent.
  *
- * The `key` is the AES-256 base64 key (or Share A for split-key intents).
+ * The `key` is ShareA, the piece of the AES-256 key that goes in the QR.
  * It is never sent to the ValidPay API — deliver it out-of-band to whoever
  * needs to verify the intent (e.g. by printing it onto the document).
  */

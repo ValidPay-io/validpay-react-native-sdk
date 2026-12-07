@@ -75,6 +75,10 @@ export interface RailFetchOptions {
   qrMac?: string;
   /** Time limit for the rail call (ms). Default 15 000. */
   timeoutMs?: number;
+  /** The API says the document's rail piece was deposited content-bound
+   *  (`rail_binding: true`): the rail's answer MUST carry sig_v 2 +
+   *  commitment + commitment_sig, or it is refused (`rail_binding_missing`). */
+  requireBinding?: boolean;
 }
 
 export async function fetchRailPiece(
@@ -151,6 +155,12 @@ export async function fetchRailPiece(
   // Content binding (additive): if claimed in ANY way, enforce all of it.
   const claimsBinding =
     sigV === 2 || json.commitment !== undefined || json.commitment_sig !== undefined;
+  if (opts.requireBinding && (sigV !== 2 || json.commitment === undefined || json.commitment_sig === undefined)) {
+    throw new ValidPayError(
+      'rail_binding_missing',
+      "This document was sealed with a content-bound rail piece, but the rail's answer carries no content binding. Treat this document as not genuine.",
+    );
+  }
   if (claimsBinding) {
     if (typeof json.commitment !== 'string' || !COMMITMENT_HEX_RE.test(json.commitment)) {
       throw new ValidPayError('rail_malformed', 'Malformed rail response: content binding without a valid commitment');

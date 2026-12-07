@@ -98,6 +98,8 @@ interface IntentApiResponse {
   encryption_version?: number;
   split_key?: boolean;
   end_cell?: boolean;
+  /** The rail piece was deposited content-bound: verify requires sig_v 2. */
+  rail_binding?: boolean;
   selective_disclosure?: boolean;
   encrypted_key_map?: string | null;
   disclosure_policy?: string | null;
@@ -326,6 +328,8 @@ export class ValidPayClient {
           expectedCommitmentHex: await computeCommitmentHash(data.encrypted_payload),
           qrMac: opts.qrMac,
           timeoutMs: this.timeoutMs,
+          // The API's own answer decides whether the rail must answer sig_v 2.
+          requireBinding: data.rail_binding === true,
         }),
       ]);
       decryptionKey = combineKeyPieces(key, [...platformPieces, railPiece]);

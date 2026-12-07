@@ -190,6 +190,10 @@ Every SDK and API failure is a `ValidPayError` with `code` (for example
 `details` never carries key material: pieces, fragments and signatures are
 shown as `"[withheld]"`.
 
+`rail_binding_missing` means the API says this document's rail piece is
+content-bound but the rail's answer carries no content binding: treat the
+document as not genuine.
+
 `qr_mac_missing` means the API sealed the document but returned no anti-fake
 code, so no working verify URL can be built: revoke `details.retrievalId` and
 seal again.

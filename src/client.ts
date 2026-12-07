@@ -5,16 +5,21 @@ import {
   combineKeyShares,
   computeCommitmentHash,
   decrypt,
+  decryptBytes,
   decryptFields,
+  getCryptoProvider,
+  utf8Decode,
   encrypt,
   encryptFields,
   generateKey,
   splitKey,
   splitKeyPieces,
+  splitKeyPiecesWithProvider,
   combineKeyPieces,
 } from './crypto';
 import {
   fetchRailPiece,
+  QR_MAC_RE,
   KEYHALVE_RAIL_BASE_URL,
   KEYHALVE_RAIL_PUBLIC_KEY_SPKI_B64,
 } from './rail';
@@ -93,6 +98,8 @@ interface IntentApiResponse {
   encryption_version?: number;
   split_key?: boolean;
   end_cell?: boolean;
+  /** The rail piece was deposited content-bound: verify requires sig_v 2. */
+  rail_binding?: boolean;
   selective_disclosure?: boolean;
   encrypted_key_map?: string | null;
   disclosure_policy?: string | null;
@@ -100,6 +107,9 @@ interface IntentApiResponse {
   valid_until?: string | null;
   revoked_at?: string | null;
   revocation_reason?: string | null;
+  /** Present on a sealed FILE (dashboard / sealDocument seals). */
+  file_content_type?: string | null;
+  file_size_bytes?: number | null;
   verification_level?: 'none' | 'delegated' | 'domain' | 'business';
   delegated_by?: { platform: string; platform_level: 'domain' | 'business' } | null;
 }
@@ -133,55 +143,25 @@ export class ValidPayClient {
   // Core: create / verify
   // ---------------------------------------------------------------------------
 
+  /**
+   * Encrypt `payload` locally and seal it. Since 2.0.0 this seals with
+   * **End-Cell** (the key is split three ways: the QR's piece, returned as
+   * `key`, one piece for the platform and one for the KeyHalve rail; no
+   * single party can unseal it alone). `qrMac` is the document's one-time
+   * anti-fake code: the verify URL must carry it (`buildVerifyUrl(..., { qrMac })`).
+   */
   async createIntent(
     documentType: string,
     payload: unknown,
     opts: TimeLockOptions = {},
   ): Promise<CreateIntentResult> {
-    if (!documentType) {
-      throw new ValidPayError('invalid_argument', 'documentType is required');
-    }
-    validateTimeLock(opts.validFrom, opts.validUntil);
-
-    const key = await generateKey();
-    const plaintext = JSON.stringify(payload);
-    // M-5: bind document_type + validity window as AAD.
-    const aad = buildAad(documentType, opts.validFrom, opts.validUntil);
-    const encryptedPayload = await encrypt(plaintext, key, aad);
-    // Commitment v2: hash the ciphertext, not the plaintext (C-1).
-    const commitmentHash = await computeCommitmentHash(encryptedPayload);
-
-    const body: Record<string, unknown> = {
-      document_type: documentType,
-      encrypted_payload: encryptedPayload,
-      commitment_hash: commitmentHash,
-      encryption_version: 2,
-    };
-    if (opts.validFrom != null) body.valid_from = opts.validFrom;
-    if (opts.validUntil != null) body.valid_until = opts.validUntil;
-    if (opts.onBehalfOf != null) body.on_behalf_of = opts.onBehalfOf;
-
-    const data = await this.request<{ retrieval_id?: string }>(
-      'POST',
-      '/v1/intent',
-      body,
-      true,
-    );
-    if (!data?.retrieval_id) {
-      throw new ValidPayError(
-        'invalid_response',
-        'API response missing retrieval_id',
-        { details: data },
-      );
-    }
-    return { retrievalId: data.retrieval_id, key };
+    return this.createEndCellIntent(documentType, payload, opts);
   }
 
   /**
-   * Seal with End-Cell (CVCP Layer 6B): an n-of-n XOR split across ShareA (returned as
-   * `key`, embed in the QR) + one mandatory piece per holder (default: the KeyHalve rail
-   * + the platform). No single party can read or assemble the key. Requires API End-Cell
-   * issuance to be enabled.
+   * Seal with End-Cell: ShareA (returned as `key`, for the QR) + one mandatory
+   * piece per holder (default: the KeyHalve rail + the platform). Returns the
+   * rail's one-time anti-fake code as `qrMac`.
    */
   async createEndCellIntent(
     documentType: string,
@@ -205,7 +185,8 @@ export class ValidPayClient {
     }
 
     const fullKey = await generateKey();
-    const parts = splitKeyPieces(fullKey, holders.length); // [shareA, piece_1, …]
+    // The provider's random bytes (second reader on the kits, item 7).
+    const parts = await splitKeyPiecesWithProvider(fullKey, holders.length); // [shareA, piece_1, …]
     const shareA = parts[0];
     const pieces = holders.map((holder, i) => ({ holder, piece: parts[i + 1] }));
 
@@ -223,11 +204,26 @@ export class ValidPayClient {
     if (opts.validUntil != null) body.valid_until = opts.validUntil;
     if (opts.onBehalfOf != null) body.on_behalf_of = opts.onBehalfOf;
 
-    const data = await this.request<{ retrieval_id?: string }>('POST', '/v1/intent', body, true);
+    const data = await this.request<{ retrieval_id?: string; qr_mac?: string }>(
+      'POST',
+      '/v1/intent',
+      body,
+      true,
+    );
     if (!data?.retrieval_id) {
       throw new ValidPayError('invalid_response', 'API response missing retrieval_id', { details: data });
     }
-    return { retrievalId: data.retrieval_id, key: shareA };
+    // The anti-fake code is issued ONCE, here; the document does not open without it.
+    // Second reader on the kits: a 201 without it fails loudly, never a URL with no ?m=.
+    if (typeof data.qr_mac !== 'string' || !QR_MAC_RE.test(data.qr_mac)) {
+      throw new ValidPayError(
+        'qr_mac_missing',
+        `The API sealed ${data.retrieval_id} but returned no anti-fake code (qr_mac), so no verify URL ` +
+          'can be built for it. Revoke it (revokeIntent) and seal again; if this repeats, contact ValidPay support.',
+        { details: { retrievalId: data.retrieval_id } },
+      );
+    }
+    return { retrievalId: data.retrieval_id, key: shareA, qrMac: data.qr_mac };
   }
 
   /** Fetch the End-Cell PLATFORM share(s) from the API /fragment (rail share is separate). */
@@ -253,82 +249,36 @@ export class ValidPayClient {
     return result;
   }
 
-  async createIntentBatch(intents: BatchIntentInput[]): Promise<CreateIntentResult[]> {
-    if (!Array.isArray(intents) || intents.length === 0) {
-      throw new ValidPayError('invalid_argument', 'intents must contain at least 1 item');
-    }
-    if (intents.length > 100) {
-      throw new ValidPayError(
-        'invalid_argument',
-        `intents must contain at most 100 items (got ${intents.length})`,
-      );
-    }
-
-    const keys: string[] = [];
-    const requestItems: Record<string, unknown>[] = [];
-
-    for (let i = 0; i < intents.length; i++) {
-      const item = intents[i];
-      if (!item.documentType) {
-        throw new ValidPayError('invalid_argument', `intents[${i}].documentType is required`);
-      }
-      if (!('payload' in item)) {
-        throw new ValidPayError('invalid_argument', `intents[${i}].payload is required`);
-      }
-      try {
-        validateTimeLock(item.validFrom, item.validUntil);
-      } catch (e) {
-        const err = e as ValidPayError;
-        throw new ValidPayError('invalid_argument', `intents[${i}]: ${err.message}`);
-      }
-
-      const k = await generateKey();
-      keys.push(k);
-      const plaintext = JSON.stringify(item.payload);
-      // M-5: bind document_type + validity window as AAD per item.
-      const itemAad = buildAad(item.documentType, item.validFrom, item.validUntil);
-      const itemEncryptedPayload = await encrypt(plaintext, k, itemAad);
-      const reqItem: Record<string, unknown> = {
-        document_type: item.documentType,
-        encrypted_payload: itemEncryptedPayload,
-        // Commitment v2: hash the ciphertext, not the plaintext (C-1).
-        commitment_hash: await computeCommitmentHash(itemEncryptedPayload),
-        encryption_version: 2,
-      };
-      if (item.validFrom != null) reqItem.valid_from = item.validFrom;
-      if (item.validUntil != null) reqItem.valid_until = item.validUntil;
-      if (item.onBehalfOf != null) reqItem.on_behalf_of = item.onBehalfOf;
-      requestItems.push(reqItem);
-    }
-
-    const data = await this.request<{
-      results?: Array<{ retrieval_id?: string }>;
-    }>('POST', '/v1/intent/batch', { intents: requestItems }, true);
-
-    const results = data?.results;
-    if (!Array.isArray(results) || results.length !== keys.length) {
-      throw new ValidPayError(
-        'invalid_response',
-        'API response missing results array of expected length',
-        { details: data },
-      );
-    }
-
-    return results.map((row, i) => {
-      if (!row?.retrieval_id) {
-        throw new ValidPayError(
-          'invalid_response',
-          `results[${i}] missing retrieval_id`,
-          { details: data },
-        );
-      }
-      return { retrievalId: row.retrieval_id, key: keys[i] };
-    });
+  /** Retired: the batch route answers 410 since 2026-07-22. Call
+   *  createIntent() once per document. */
+  async createIntentBatch(_intents: BatchIntentInput[]): Promise<CreateIntentResult[]> {
+    throw new ValidPayError(
+      'retired',
+      'createIntentBatch() is retired: the API closed its batch route on 2026-07-22 ' +
+        '(it could not seal with End-Cell). Call createIntent() once per document.',
+    );
   }
 
-  async verifyIntent(retrievalId: string, key: string): Promise<VerifyIntentResult> {
+  /**
+   * Fetch a sealed document and decrypt it locally (no API key needed).
+   * `key` may be standard base64 or the base64url form a verify link carries.
+   * Pass the verify URL's `?m=` anti-fake code as `opts.qrMac`; documents
+   * sealed with one do not open without it.
+   */
+  async verifyIntent(
+    retrievalId: string,
+    key: string,
+    opts: { qrMac?: string } = {},
+  ): Promise<VerifyIntentResult> {
     if (!retrievalId) throw new ValidPayError('invalid_argument', 'retrievalId is required');
     if (!key) throw new ValidPayError('invalid_argument', 'key is required');
+    if (opts.qrMac !== undefined && !QR_MAC_RE.test(opts.qrMac)) {
+      throw new ValidPayError(
+        'invalid_argument',
+        "qrMac must be the verify URL's `?m=` value (8-16 characters of A-Z a-z 0-9 _ -)",
+      );
+    }
+    key = fromBase64Url(key);
 
     const data = await this.request<IntentApiResponse>(
       'GET',
@@ -370,28 +320,40 @@ export class ValidPayClient {
     // XOR-combined with ShareA (`key`). Fails closed if either is missing.
     let decryptionKey = key;
     if (data.end_cell) {
+      // The anti-fake code goes to the rail, and the rail's content binding is
+      // checked against the commitment of the ciphertext received.
       const [platformPieces, railPiece] = await Promise.all([
         this.fetchPieces(retrievalId),
-        fetchRailPiece(fetch, this.railBaseUrl, this.railPublicKeySpki, retrievalId),
+        fetchRailPiece(fetch, this.railBaseUrl, this.railPublicKeySpki, retrievalId, {
+          expectedCommitmentHex: await computeCommitmentHash(data.encrypted_payload),
+          qrMac: opts.qrMac,
+          timeoutMs: this.timeoutMs,
+          // The API's own answer decides whether the rail must answer sig_v 2.
+          requireBinding: data.rail_binding === true,
+        }),
       ]);
       decryptionKey = combineKeyPieces(key, [...platformPieces, railPiece]);
     } else if (data.split_key) {
       throw new ValidPayError(
         'split_key_required',
-        `Intent ${retrievalId} uses split-key protection. ` +
+        `Intent ${retrievalId} is an older two-share document. ` +
           'Use verifySplitKeyIntent(retrievalId, shareA) instead of verifyIntent().',
       );
     }
 
     // Commitment check over the ciphertext (C-1); legacy v1 skips.
     const integrityVerified = await this.checkCommitmentHash(data);
-    // M-5: reconstruct the AAD for v2 intents.
-    const decrypted = await decrypt(data.encrypted_payload, decryptionKey, this.aadFor(data));
-    const payload = parseJsonOrThrow(decrypted);
+    // M-5: reconstruct the AAD for v2 intents. Decrypt to BYTES: a document
+    // sealed from the dashboard or sealDocument is the raw file (a PDF), not
+    // JSON (VP-196: this kit could not open one).
+    const bytes = await decryptBytes(data.encrypted_payload, decryptionKey, this.aadFor(data));
+    const { payload, payloadKind, document } = await payloadFromBytes(data, bytes);
 
     return {
       intentId: data.intent_id ?? '',
       payload,
+      payloadKind,
+      ...(document ? { document } : {}),
       issuer: data.issuer ?? '',
       issuerVerified: !!data.issuer_verified,
       registeredAt: data.registered_at ?? '',
@@ -411,57 +373,25 @@ export class ValidPayClient {
   }
 
   // ---------------------------------------------------------------------------
-  // Split-key (Patent C)
+  // Two-share documents (sealed before 2026-07-22)
   // ---------------------------------------------------------------------------
 
-  async createSplitKeyIntent(
-    documentType: string,
-    payload: unknown,
-    opts: TimeLockOptions = {},
-  ): Promise<CreateIntentResult> {
-    if (!documentType) {
-      throw new ValidPayError('invalid_argument', 'documentType is required');
-    }
-    validateTimeLock(opts.validFrom, opts.validUntil);
-
-    const fullKey = await generateKey();
-    const [shareA, shareB] = splitKey(fullKey);
-    const plaintext = JSON.stringify(payload);
-    // M-5: bind document_type + validity window as AAD.
-    const aad = buildAad(documentType, opts.validFrom, opts.validUntil);
-    const encryptedPayload = await encrypt(plaintext, fullKey, aad);
-    // Commitment v2: hash the ciphertext, not the plaintext (C-1).
-    const commitmentHash = await computeCommitmentHash(encryptedPayload);
-
-    const body: Record<string, unknown> = {
-      document_type: documentType,
-      encrypted_payload: encryptedPayload,
-      commitment_hash: commitmentHash,
-      encryption_version: 2,
-      split_key: true,
-      key_fragment_b: shareB,
-    };
-    if (opts.validFrom != null) body.valid_from = opts.validFrom;
-    if (opts.validUntil != null) body.valid_until = opts.validUntil;
-    if (opts.onBehalfOf != null) body.on_behalf_of = opts.onBehalfOf;
-
-    const data = await this.request<{ retrieval_id?: string }>(
-      'POST',
-      '/v1/intent',
-      body,
-      true,
+  /** Retired: the API refuses two-share seals since 2026-07-22. Old ones
+   *  still verify with verifySplitKeyIntent(). */
+  async createSplitKeyIntent(..._args: unknown[]): Promise<CreateIntentResult> {
+    throw new ValidPayError(
+      'retired',
+      'createSplitKeyIntent() is retired: the API refuses two-share seals since 2026-07-22. ' +
+        'Call createIntent(), which seals with End-Cell.',
     );
-    if (!data?.retrieval_id) {
-      throw new ValidPayError('invalid_response', 'API response missing retrieval_id', {
-        details: data,
-      });
-    }
-    return { retrievalId: data.retrieval_id, key: shareA };
   }
 
   async verifySplitKeyIntent(retrievalId: string, shareA: string): Promise<VerifyIntentResult> {
     if (!retrievalId) throw new ValidPayError('invalid_argument', 'retrievalId is required');
     if (!shareA) throw new ValidPayError('invalid_argument', 'shareA is required');
+    // A verify link carries the key as base64url; accept it as given, with or
+    // without Buffer (second reader on the kits, item 7).
+    shareA = fromBase64Url(shareA);
 
     const data = await this.request<IntentApiResponse>(
       'GET',
@@ -536,90 +466,17 @@ export class ValidPayClient {
   }
 
   // ---------------------------------------------------------------------------
-  // Selective disclosure (Patent E)
+  // Per-field documents (sealed before 2026-07-22)
   // ---------------------------------------------------------------------------
 
-  async createSelectiveIntent(
-    documentType: string,
-    payload: Record<string, unknown>,
-    disclosurePolicy: Record<string, string[]>,
-    opts: { splitKey?: boolean; validFrom?: string | null; validUntil?: string | null; onBehalfOf?: OnBehalfOf } = {},
-  ): Promise<CreateIntentResult> {
-    if (!documentType) {
-      throw new ValidPayError('invalid_argument', 'documentType is required');
-    }
-    if (!payload || typeof payload !== 'object' || Object.keys(payload).length === 0) {
-      throw new ValidPayError('invalid_argument', 'payload must be a non-empty object');
-    }
-    if (
-      !disclosurePolicy ||
-      typeof disclosurePolicy !== 'object' ||
-      Object.keys(disclosurePolicy).length === 0
-    ) {
-      throw new ValidPayError('invalid_argument', 'disclosurePolicy must be a non-empty object');
-    }
-    validateTimeLock(opts.validFrom, opts.validUntil);
-
-    for (const [role, fields] of Object.entries(disclosurePolicy)) {
-      if (!Array.isArray(fields)) {
-        throw new ValidPayError(
-          'invalid_argument',
-          `disclosurePolicy['${role}'] must be an array`,
-        );
-      }
-      for (const f of fields) {
-        if (!(f in payload)) {
-          throw new ValidPayError(
-            'invalid_argument',
-            `Field '${f}' in role '${role}' not found in payload`,
-          );
-        }
-      }
-    }
-
-    const masterKey = await generateKey();
-    const { encryptedFields, fieldKeys } = await encryptFields(payload);
-    const keyMap = buildKeyMap(fieldKeys, disclosurePolicy);
-    const encryptedKeyMap = await encrypt(JSON.stringify(keyMap), masterKey);
-    const envelope = JSON.stringify(encryptedFields);
-    // Commitment v2: hash the transported ciphertext envelope, not the
-    // plaintext (C-1). Role-independent at verify time.
-    const commitmentHash = await computeCommitmentHash(envelope);
-
-    let qrKey = masterKey;
-    let keyFragmentB: string | null = null;
-    if (opts.splitKey) {
-      const [shareA, shareB] = splitKey(masterKey);
-      qrKey = shareA;
-      keyFragmentB = shareB;
-    }
-
-    const body: Record<string, unknown> = {
-      document_type: documentType,
-      encrypted_payload: envelope,
-      commitment_hash: commitmentHash,
-      selective_disclosure: true,
-      disclosure_policy: JSON.stringify(disclosurePolicy),
-      encrypted_key_map: encryptedKeyMap,
-      split_key: !!opts.splitKey,
-    };
-    if (keyFragmentB != null) body.key_fragment_b = keyFragmentB;
-    if (opts.validFrom != null) body.valid_from = opts.validFrom;
-    if (opts.validUntil != null) body.valid_until = opts.validUntil;
-    if (opts.onBehalfOf != null) body.on_behalf_of = opts.onBehalfOf;
-
-    const data = await this.request<{ retrieval_id?: string }>(
-      'POST',
-      '/v1/intent',
-      body,
-      true,
+  /** Retired: per-field seals are not End-Cell seals, the only kind the API
+   *  accepts since 2026-07-22. Old ones still verify with verifySelectiveIntent(). */
+  async createSelectiveIntent(..._args: unknown[]): Promise<CreateIntentResult> {
+    throw new ValidPayError(
+      'retired',
+      'createSelectiveIntent() is retired: the API accepts only End-Cell seals since ' +
+        '2026-07-22. Seal the document with createIntent().',
     );
-    if (!data?.retrieval_id) {
-      throw new ValidPayError('invalid_response', 'API response missing retrieval_id', {
-        details: data,
-      });
-    }
-    return { retrievalId: data.retrieval_id, key: qrKey };
   }
 
   async verifySelectiveIntent(
@@ -727,7 +584,7 @@ export class ValidPayClient {
   }
 
   // ---------------------------------------------------------------------------
-  // Physical medium binding (Patent G)
+  // Picture hash of a zone of the paper
   // ---------------------------------------------------------------------------
 
   async createBoundIntent(
@@ -755,24 +612,12 @@ export class ValidPayClient {
       _binding_threshold: threshold,
     };
 
-    if (opts.selective) {
-      if (!opts.policy) {
-        throw new ValidPayError(
-          'invalid_argument',
-          'policy is required when selective is true',
-        );
-      }
-      return this.createSelectiveIntent(documentType, boundPayload, opts.policy, {
-        splitKey: opts.splitKey,
-        validFrom: opts.validFrom,
-        validUntil: opts.validUntil,
-      });
-    }
-    if (opts.splitKey) {
-      return this.createSplitKeyIntent(documentType, boundPayload, {
-        validFrom: opts.validFrom,
-        validUntil: opts.validUntil,
-      });
+    if (opts.selective || opts.splitKey || opts.policy) {
+      throw new ValidPayError(
+        'retired',
+        'createBoundIntent({ selective, splitKey }) is retired: the API seals only with ' +
+          'End-Cell since 2026-07-22. Call it without those options.',
+      );
     }
     return this.createIntent(documentType, boundPayload, {
       validFrom: opts.validFrom,
@@ -808,7 +653,7 @@ export class ValidPayClient {
   }
 
   // ---------------------------------------------------------------------------
-  // Revocation (Patent H)
+  // Revocation
   // ---------------------------------------------------------------------------
 
   async revokeIntent(
@@ -945,6 +790,52 @@ export class ValidPayClient {
     }
 
     return parsed as T;
+  }
+}
+
+/** base64url (as a verify link carries the key) -> standard padded base64. */
+function fromBase64Url(key: string): string {
+  const std = key.replace(/-/g, '+').replace(/_/g, '/');
+  return std + '='.repeat((4 - (std.length % 4)) % 4);
+}
+
+/** JSON payload, or a sealed FILE (its bytes and a description), told apart
+ *  the way the Node kit does: valid JSON is JSON; otherwise the API's file
+ *  metadata must be present, or the payload is refused. */
+async function payloadFromBytes(
+  data: IntentApiResponse,
+  bytes: Uint8Array,
+): Promise<{
+  payload: unknown;
+  payloadKind: 'json' | 'document';
+  document?: NonNullable<VerifyIntentResult['document']>;
+}> {
+  try {
+    return { payload: JSON.parse(utf8Decode(bytes)), payloadKind: 'json' };
+  } catch {
+    const hasFileMetadata =
+      typeof data.file_content_type === 'string' || typeof data.file_size_bytes === 'number';
+    if (!hasFileMetadata) {
+      throw new ValidPayError('invalid_payload', 'Decrypted payload is not valid JSON');
+    }
+    const sha256 = await getCryptoProvider().sha256(bytes);
+    const document = {
+      contentType: data.file_content_type ?? null,
+      byteSize: bytes.length,
+      declaredByteSize: data.file_size_bytes ?? null,
+      sha256,
+      bytes,
+    };
+    return {
+      payload: {
+        payload_kind: 'document',
+        content_type: document.contentType,
+        byte_size: document.byteSize,
+        sha256,
+      },
+      payloadKind: 'document',
+      document,
+    };
   }
 }
 

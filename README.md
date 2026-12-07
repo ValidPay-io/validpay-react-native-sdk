@@ -1,17 +1,19 @@
 # @validpay/react-native-sdk
 
-[![Tests](https://github.com/ValidPay-io/validpay-react-native-sdk/actions/workflows/test.yml/badge.svg)](https://github.com/ValidPay-io/validpay-react-native-sdk/actions/workflows/test.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+ValidPay SDK for React Native: seal documents and verify them on a phone.
+Documents are encrypted on the device (AES-256-GCM) and sealed with
+**End-Cell**: the key is split three ways, between the QR on the document, the
+ValidPay platform and the independent KeyHalve rail. No single party can
+unseal it alone. A seal is **tamper-evident**: any change to the sealed
+document is detectable when it is verified.
 
-Official React Native SDK for the [ValidPay](https://validpay.com) document
-verification API. AES-256-GCM client-side encryption, **End-Cell issuance
-(blind rail)** — a 3-of-3 XOR key split across the QR, the platform, and the
-independent KeyHalve rail, so no single party can read or reassemble the key —
-eight patented protections, and zero runtime dependencies.
+Scanning a document's QR shows the receiver exactly what the issuer sealed, so
+a person can compare it with the paper in hand. It does not prove that a piece
+of paper is genuine.
 
-The wire format is byte-compatible with the [Python SDK][python-sdk] and the
-[Node SDK][node-sdk] — an intent created with any ValidPay SDK can be
-verified with any other.
+The wire format matches the [Python SDK][python-sdk] and the
+[Node SDK][node-sdk]: a document sealed with one can be verified with the
+others.
 
 [python-sdk]: https://github.com/ValidPay-io/validpay-python-sdk
 [node-sdk]: https://github.com/ValidPay-io/validpay-node-sdk
@@ -22,352 +24,193 @@ verified with any other.
 npm install @validpay/react-native-sdk
 ```
 
-## Setup — pluggable crypto backend
+## Setup: a crypto backend
 
-React Native does not include Web Crypto. Apps choose their own AES-256-GCM
-implementation (`expo-crypto`, `react-native-quick-crypto`, Web Crypto on
-RN-future, etc.) and inject it once at startup. The SDK uses your
-implementation everywhere — there's no native module bundled.
+React Native has no Web Crypto. Sealing takes its random bytes from the
+provider's `getRandomBytes`, so nothing else needs installing. Apps choose their own AES-256-GCM
+implementation (`react-native-quick-crypto`, `expo-crypto` plus a GCM library,
+...) and inject it once at startup; the SDK bundles no native module.
 
 ```ts
-import { configure, CryptoProvider } from '@validpay/react-native-sdk';
-import * as ExpoCrypto from 'expo-crypto';
+import { configure, type CryptoProvider } from '@validpay/react-native-sdk';
 
-class ExpoCryptoProvider implements CryptoProvider {
-  async getRandomBytes(length: number): Promise<Uint8Array> {
-    return ExpoCrypto.getRandomBytes(length);
-  }
-  async encrypt(plaintext: Uint8Array, key: Uint8Array): Promise<string> {
-    // AES-256-GCM with a fresh 12-byte IV. Return base64 string of:
-    //   iv (12 bytes) || authTag (16 bytes) || ciphertext
-    // ...consult expo-crypto / react-native-quick-crypto docs for the call.
-  }
-  async decrypt(ciphertext: string, key: Uint8Array): Promise<Uint8Array> { /* … */ }
-  async sha256(data: Uint8Array): Promise<string> {
-    return ExpoCrypto.digestStringAsync(
-      ExpoCrypto.CryptoDigestAlgorithm.SHA256,
-      Buffer.from(data).toString('base64'),
-      { encoding: ExpoCrypto.CryptoEncoding.HEX },
-    );
-  }
+class MyCryptoProvider implements CryptoProvider {
+  async getRandomBytes(length: number): Promise<Uint8Array> { /* ... */ }
+  // AES-256-GCM, fresh 12-byte IV. Return base64(iv[12] || authTag[16] || ciphertext).
+  // When `aad` is given, pass it to the cipher so the tag covers it.
+  async encrypt(plaintext: Uint8Array, key: Uint8Array, aad?: Uint8Array): Promise<string> { /* ... */ }
+  async decrypt(ciphertext: string, key: Uint8Array, aad?: Uint8Array): Promise<Uint8Array> { /* ... */ }
+  async sha256(data: Uint8Array): Promise<string> { /* hex digest */ }
 }
 
-configure({ crypto: new ExpoCryptoProvider() });
+configure({ crypto: new MyCryptoProvider() });
 ```
-
-If you use `splitKey()`, also import a synchronous random-bytes polyfill
-once at app entry:
-
-```ts
-import 'react-native-get-random-values';
-```
-
-This provides `globalThis.crypto.getRandomValues`, which `splitKey()` needs
-synchronously.
 
 ## Quick start
 
 ```ts
-import { ValidPayClient } from '@validpay/react-native-sdk';
+import { ValidPayClient, buildVerifyUrl } from '@validpay/react-native-sdk';
 
-const client = new ValidPayClient({ apiKey: 'vp_live_…' });
+const client = new ValidPayClient({ apiKey: 'vp_live_...' });
 
-// 1. Issuer side — seal with End-Cell (recommended). The AES key is split
-//    THREE ways: `key` is ShareA (rides the QR); one share goes to the
-//    platform; one goes to the independent KeyHalve rail. No single party —
-//    not the platform, not KeyHalve — can read or reassemble the key.
-const result = await client.createEndCellIntent('check', {
-  payee: 'Alice',
-  amount: 1500,
+// Seal. `key` is the QR's piece of the key; one piece goes to the platform and
+// one to the KeyHalve rail. `qrMac` is the document's one-time anti-fake code.
+const sealed = await client.createIntent('invoice', {
+  invoiceNumber: 'INV-1042',
+  total: 1500,
 });
-console.log(result.retrievalId, result.key);
-// → vp_abc123…   (public — embed in the QR)
-// → ShareA (base64) — deliver ONLY to the intended verifier, out-of-band
 
-// 2. Verifier side — fetch and decrypt (no API key needed). For End-Cell
-//    intents, verifyIntent fetches the platform share + the rail share (the
-//    rail's Ed25519 signature is verified against a PINNED key, fail-closed),
-//    recombines in memory, decrypts locally, and re-checks the commitment hash.
-const verified = await client.verifyIntent(result.retrievalId, result.key);
-console.log(verified.payload);          // { payee: 'Alice', amount: 1500 }
+// The URL the QR encodes: the code as ?m=, the key piece in the #key= fragment
+// (fragments are never sent to a server).
+const url = buildVerifyUrl(sealed.retrievalId, sealed.key, { qrMac: sealed.qrMac });
+
+// Verify (no API key needed).
+const verified = await client.verifyIntent(sealed.retrievalId, sealed.key, {
+  qrMac: sealed.qrMac,
+});
+console.log(verified.payload);           // { invoiceNumber: 'INV-1042', total: 1500 }
 console.log(verified.integrityVerified); // true
+console.log(verified.issuerVerified);    // true once the issuer's business is verified
 ```
 
-> **Simpler 2-share option:** `createSplitKeyIntent()` splits the key between
-> the document and the platform only — no independent rail share, so the
-> platform alone could reconstruct. Prefer **End-Cell** above when independence
-> from the platform matters.
->
-> ⚠️ **`createIntent()` is the legacy FULL-single-key flow** — unlike the Node
-> and Python SDKs, it performs **no key split at all**: the returned `key` is
-> the complete AES key, so anyone holding the QR alone can decrypt. Use it only
-> for backward compatibility with pre-split documents.
+### The anti-fake code (`qrMac`)
 
-### Building a verification URL
+When a document is sealed, the KeyHalve rail issues a short code for it,
+**once**. The verify URL must carry it (`?m=`), or the document does not open.
+Keep it with the document; it cannot be issued again. A verifier passes the
+scanned URL's `m` value as `qrMac`; if it is missing or wrong, `verifyIntent`
+throws `ValidPayError` with code `qr_mac_required` or `qr_mac_invalid`.
 
-The `retrievalId` is public; the `key` is secret. `buildVerifyUrl` stamps them
-into a URL fragment (the `#` part — fragments are never sent to the server) on
-the canonical verifier origin, base64url-encoding the key so phone QR scanners
-and share-sheets don't mangle `+`, `/`, or `=`:
+### Verifying a sealed file
 
-```ts
-import { buildVerifyUrl } from '@validpay/react-native-sdk';
-
-const url = buildVerifyUrl(result.retrievalId, result.key);
-// → https://verify.keyhalve.com/verify/vp_abc123…#key=<base64url ShareA>
-// Encode in a QR, paste in an email, scan with a phone camera.
-// The /verify page reads the fragment client-side and decrypts locally.
-```
-
-## Features
-
-**End-Cell issuance (blind rail)** — `createEndCellIntent` / `verifyIntent` —
-leads the SDK: a 3-of-3 XOR key split across ShareA (QR) + platform + the
-independent KeyHalve rail, with the rail share Ed25519-signature-verified
-against a pinned key at verify time (fail-closed).
-
-Plus eight patented protections, all live in this SDK:
-
-| Patent | Feature                       | Method                                              |
-| ------ | ----------------------------- | --------------------------------------------------- |
-| A      | Multi-Hash Verification       | `computeCommitmentHash`, automatic on verify        |
-| B      | Blind Content Escrow          | `encrypt` / `decrypt` (client-side AES-256-GCM)     |
-| C      | Split-Key Verification        | `createSplitKeyIntent` / `verifySplitKeyIntent`     |
-| D      | Time-Locked Verification      | `validFrom` / `validUntil` on all create methods    |
-| E      | Selective Field Disclosure    | `createSelectiveIntent` / `verifySelectiveIntent`   |
-| F      | Chain-of-Custody Tracking     | `getRevocationHistory`                              |
-| G      | Physical Medium Binding       | `computeBindingHash`, `createBoundIntent`           |
-| H      | Blind Revocation              | `revokeIntent` / `reinstateIntent`                  |
+Documents sealed from the ValidPay dashboard (or the Node SDK's
+`sealDocument`) are whole files, usually a PDF. `verifyIntent` returns them as
+`payloadKind: 'document'`, with the file in `document.bytes` (and
+`document.contentType`, `document.sha256`), ready to show or save.
 
 ## API reference
 
 ### `new ValidPayClient(options)`
 
-| Option             | Type     | Default                       | Notes                                              |
-| ------------------ | -------- | ----------------------------- | -------------------------------------------------- |
-| `apiKey`           | `string` | required                      | Bearer key from the issuer dashboard.              |
-| `baseUrl`          | `string` | `https://api.validpay.com`    | Override for staging.                              |
-| `timeoutMs`        | `number` | `10000`                       | Per-request timeout (AbortController).             |
-| `railBaseUrl`      | `string` | `https://rail.keyhalve.com`   | KeyHalve rail (End-Cell share custody).            |
-| `railPublicKeySpki`| `string` | pinned production key         | Ed25519 SPKI (base64) the rail share is verified against. |
+| Option               | Default                       | Notes                                   |
+| -------------------- | ----------------------------- | --------------------------------------- |
+| `apiKey`             | (required)                    | Your ValidPay API key (needed to seal). |
+| `baseUrl`            | `https://api.validpay.com`    |                                         |
+| `timeoutMs`          | `10000`                       | Per request, the rail call included.    |
 
-### End-Cell (recommended)
+### `client.createIntent(documentType, payload, { validFrom?, validUntil?, onBehalfOf? }) → { retrievalId, key, qrMac? }`
 
-```ts
-client.createEndCellIntent(documentType, payload, opts?): Promise<CreateIntentResult>
-// opts: { holders?, validFrom?, validUntil?, onBehalfOf? }
-```
+Encrypts `payload` on the device and seals it with End-Cell. The full key is
+never sent anywhere. (`createEndCellIntent` is the same call with an explicit
+`holders` list.)
 
-KeyHalve's blind-rail flow. Generates a key, encrypts the payload locally, and
-XOR-splits the key into **ShareA** (returned as `key`, for the QR) plus one
-share per holder. `holders` defaults to `['keyhalve', 'platform']` → a
-**3-of-3** split: the independent KeyHalve rail share + the platform share +
-ShareA. No single party can read or reassemble the key. Verify with
-`verifyIntent` (below), which fetches the platform + rail shares, verifies the
-rail's Ed25519 signature against a **pinned** key (fail-closed), recombines in
-memory, and decrypts. **The full key never exists on any single system.**
-Requires the API deployment to have End-Cell issuance enabled.
+### `client.verifyIntent(retrievalId, key, { qrMac? }) → VerifyIntentResult`
+
+Fetches the sealed copy and the platform's key piece, fetches the rail's piece
+(its signature checked against a key pinned in the SDK, and its content binding
+against the encrypted copy received), rebuilds the key in memory and decrypts.
+`key` may be standard base64 or the base64url form a verify link carries.
+Documents sealed before 2026-07-22 still verify (`verifySplitKeyIntent`,
+`verifySelectiveIntent` for those kinds).
+
+### Validity window
 
 ```ts
-const result = await client.createEndCellIntent('check', { payee: 'Alice', amount: 1500 });
-const verified = await client.verifyIntent(result.retrievalId, result.key);
-```
-
-The rail endpoint and pinned key default to the production KeyHalve rail;
-`railBaseUrl` / `railPublicKeySpki` client options exist for staging.
-
-### Core methods
-
-```ts
-client.createIntent(documentType, payload, opts?): Promise<CreateIntentResult>
-client.createIntentBatch(intents): Promise<CreateIntentResult[]>   // ≤100 items
-client.verifyIntent(retrievalId, key): Promise<VerifyIntentResult>
-```
-
-> ⚠️ **Legacy:** in this SDK `createIntent` is the FULL-single-key flow — it
-> performs **no key split at all** (unlike `createIntent` in the Node/Python
-> SDKs, which default to 2-share split-key). The returned `key` is the complete
-> AES key: whoever holds the QR alone can decrypt. Prefer
-> `createEndCellIntent` (3-share, above) or `createSplitKeyIntent` (2-share,
-> below) for new documents.
-
-`verifyIntent` handles single-key and End-Cell intents; for a split-key intent
-it throws `split_key_required` — use `verifySplitKeyIntent` instead.
-
-### Split-key (Patent C)
-
-```ts
-client.createSplitKeyIntent(documentType, payload, opts?): Promise<CreateIntentResult>
-client.verifySplitKeyIntent(retrievalId, shareA): Promise<VerifyIntentResult>
-```
-
-`createSplitKeyIntent` returns Share A as the `key` field — embed it on the
-document as you would the regular key. Share B stays on the server and is
-fetched at verify time.
-
-### Platform delegation — `onBehalfOf`
-
-If you integrate as a **platform** and seal on behalf of the businesses you
-serve, name the business on each seal. The verifier sees that business as the
-issuer ("who"), attributed *through* your platform ("through whom"), at the
-`delegated` trust rung. Those businesses never touch ValidPay, and ValidPay
-stays blind to the document contents.
-
-```ts
-const { retrievalId, key } = await client.createIntent(
-  'lease',
-  { unit: '4B', term: '12mo' },
-  { onBehalfOf: { ref: 'landlord_8675309', name: 'Smith Properties LLC' } },
+const sealed = await client.createIntent(
+  'certificate_of_insurance',
+  { policy: 'GL-1001' },
+  { validFrom: '2027-01-01T00:00:00Z', validUntil: '2027-12-31T23:59:59Z' },
 );
-
-const result = await client.verifyIntent(retrievalId, key);
-result.issuer;             // 'Smith Properties LLC'
-result.verificationLevel;  // 'delegated'
-result.delegatedBy;        // { platform: 'Your Platform', platformLevel: 'domain' }
+// later: verified.timeLockStatus → 'valid' | 'not_yet_valid' | 'expired'
 ```
 
-Same `ref` ⇒ same tracked business (its documents and verification counts roll
-up). A sub-issuer surfaces as `delegated` only once **your** platform account is
-domain-verified.
+The window is bound to the encrypted document, so it cannot be changed after
+sealing. The SDK returns the document whatever the status; your app decides.
 
-### Selective disclosure (Patent E)
-
-```ts
-client.createSelectiveIntent(
-  documentType,
-  payload,                                 // { fieldName: value }
-  policy,                                  // { roleName: ['fieldName', …] }
-  opts?,                                   // { splitKey?, validFrom?, validUntil? }
-): Promise<CreateIntentResult>
-
-client.verifySelectiveIntent(
-  retrievalId,
-  key,
-  role = 'full',                           // 'full' decrypts everything
-): Promise<VerifyIntentResult>
-```
-
-A `full` role with every field key is added to the policy automatically —
-that's the issuer view.
-
-### Time-locked verification (Patent D)
-
-`validFrom` / `validUntil` (ISO-8601 strings) are accepted on every create
-method. Every verify result includes `timeLockStatus` (`'valid'`,
-`'not_yet_valid'`, `'expired'`, or `null`). The SDK never withholds the
-payload — the caller decides whether to surface the status to the user.
+### Sealing for the businesses you serve (`onBehalfOf`)
 
 ```ts
-const result = await client.createIntent('check', payload, {
-  validFrom:  '2026-06-01T00:00:00Z',
-  validUntil: '2026-12-31T23:59:59Z',
+await client.createIntent('lease', { unit: '4B' }, {
+  onBehalfOf: { ref: 'landlord_8675309', name: 'Smith Properties LLC' },
 });
-
-const verified = await client.verifyIntent(result.retrievalId, result.key);
-// verified.timeLockStatus → 'valid' | 'not_yet_valid' | 'expired'
 ```
 
-### Revocation (Patent H)
+The verifier sees that business as the issuer, sealed through your platform.
+
+### Revocation
 
 ```ts
-client.revokeIntent(retrievalId, reason?): Promise<…>
-client.reinstateIntent(retrievalId, reason?): Promise<…>
-client.getRevocationHistory(retrievalId): Promise<Array<…>>
+await client.revokeIntent('vp_abc123', 'Replaced by INV-1043');
+await client.reinstateIntent('vp_abc123', 'Revoked by mistake');
+const history = await client.getRevocationHistory('vp_abc123');
 ```
 
-Revocation is "blind" — the server flips a status bit and stops returning
-the ciphertext. It never decrypts the payload.
+Verifying a revoked document throws `ValidPayError` with code `intent_revoked`;
+no document is returned.
 
-### Physical medium binding (Patent G)
+### Picture hash of a zone of the paper
 
 ```ts
 import { computeBindingHash, compareBindingHashes } from '@validpay/react-native-sdk';
 
-// Pre-process the binding-zone image to 8×8 grayscale with your image lib
-// (expo-image-manipulator, react-native-image-resizer, etc.) and pass the
-// raw bytes — this SDK doesn't bundle a JPEG/PNG decoder.
-const imageBytes = new Uint8Array(64);     // 8×8 grayscale
-const hash = await computeBindingHash(imageBytes);
+// Pre-process the zone to 8x8 grayscale with your image library and pass the bytes.
+const hash = await computeBindingHash(zoneBytes);
+const result = compareBindingHashes(storedHash, hash, 10); // { match, distance }
 
-const result = compareBindingHashes(hashA, hashB, /* threshold */ 10);
-result.match;     // boolean
-result.distance;  // Hamming distance
+// Or seal a payload together with the zone's hash in one call:
+await client.createBoundIntent('invoice', { total: 1500 }, zoneBytes, { threshold: 10 });
 ```
 
-`createBoundIntent` issues a binding-aware intent in one call:
-
-```ts
-const result = await client.createBoundIntent(
-  'check',
-  { payee: 'Alice', amount: 1500 },
-  bindingZoneImage,
-  { threshold: 10 },
-);
-```
+It helps a person compare a paper with the sealed record; it does not prove
+the paper itself is genuine.
 
 ### QR placement (`buildVerifyUrl` + `resolveQrRect`)
 
-A verifiable document needs a scannable QR — encoding the verify URL — placed on
-it. This SDK gives you the canonical placement contract, shared verbatim with
-the Node and Python SDKs and the developer console's "Try it" tool, so a
-position picked once maps to the exact same spot everywhere.
-
 ```ts
-import { buildVerifyUrl } from '@validpay/react-native-sdk';
+import { buildVerifyUrl, resolveQrRect, type QrPlacement } from '@validpay/react-native-sdk';
 import QRCode from 'react-native-qrcode-svg'; // your QR component of choice
 
-const url = buildVerifyUrl(retrievalId, key);  // key is base64url'd into the #fragment
+const url = buildVerifyUrl(retrievalId, key, { qrMac });
 <QRCode value={url} size={160} />;
-```
-
-To stamp the QR onto a generated PDF, use the placement → points helper and hand
-the result to your PDF library (or do it server-side with `@validpay/node-sdk`'s
-`embedQr`, which mints the PDF for you):
-
-```ts
-import { resolveQrRect, type QrPlacement } from '@validpay/react-native-sdk';
 
 const placement: QrPlacement = { anchor: 'bottom-right', x: 36, y: 36, width: 90 };
 const { x, y, size } = resolveQrRect(placement, pageWidthPt, pageHeightPt); // bottom-left points
 ```
 
-> **Why no on-device `embedQr`?** Editing PDF bytes on a phone isn't practical,
-> so React Native ships only the pure contract. Render the QR for display, or
-> seal the PDF where you build it. Keep the QR **≥ 72pt (1in)** so it scans once
-> printed (`MIN_RECOMMENDED_QR_PT`).
-
-`QrPlacement` fields: `anchor` (page corner — `top-left`/`top-right`/`bottom-left`/`bottom-right`, default `top-left`), `x`/`y` (insets from that corner), `width` (QR side), `units` (`pt`/`mm`/`in`, default `pt`), `page` (1-based).
+The placement contract is shared with the Node and Python SDKs and the
+developer console's "Try it" tool. Keep the QR at least 72pt (1in) wide
+(`MIN_RECOMMENDED_QR_PT`). To stamp a PDF, do it where you build the PDF, or
+server-side with the Node SDK's `sealDocument`.
 
 ### Errors
 
-Every SDK and API failure is thrown as `ValidPayError`:
+Every SDK and API failure is a `ValidPayError` with `code` (for example
+`not_found`, `unauthorized`, `integrity_failure`, `qr_mac_required`,
+`qr_mac_invalid`, `retired`), `status` (when the API answered) and `details`.
+`details` never carries key material: pieces, fragments and signatures are
+shown as `"[withheld]"`.
 
-```ts
-import { ValidPayError } from '@validpay/react-native-sdk';
+`rail_binding_missing` means the API says this document's rail piece is
+content-bound but the rail's answer carries no content binding: treat the
+document as not genuine.
 
-try {
-  await client.verifyIntent('vp_missing', 'key');
-} catch (e) {
-  if (e instanceof ValidPayError) {
-    e.code;     // 'not_found' | 'unauthorized' | 'integrity_failure' | …
-    e.status;   // HTTP status, when the error came from the API
-    e.details;  // raw error body / extra context
-  }
-}
-```
+`qr_mac_missing` means the API sealed the document but returned no anti-fake
+code, so no working verify URL can be built: revoke `details.retrievalId` and
+seal again.
 
-## Cross-SDK compatibility
+## Upgrading from 1.4
 
-The wire format is identical across the Python, Node, and React Native SDKs:
-
-```
-base64(iv[12 bytes] || authTag[16 bytes] || ciphertext)
-```
-
-An intent created with `validpay` (Python) can be verified with this SDK,
-and vice versa. Tests in `__tests__/crypto.test.ts` decrypt a hand-crafted
-blob in the Python wire layout to enforce this guarantee.
+- `createIntent()` now seals with End-Cell (1.4 sent a single-key seal the API
+  refuses) and returns `qrMac`; put it in the verify URL.
+- `verifyIntent(id, key, { qrMac })` takes the code, and returns sealed files
+  as `payloadKind: 'document'`.
+- Retired (they throw `ValidPayError` code `retired`): `createIntentBatch`,
+  `createSplitKeyIntent`, `createSelectiveIntent`, and `createBoundIntent`'s
+  `splitKey` / `selective` options.
+- `OfflineCache` is removed (and with it the optional AsyncStorage peer
+  dependency).
+- A seal uses the crypto provider's random bytes; no polyfill is needed.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).

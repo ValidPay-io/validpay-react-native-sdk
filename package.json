@@ -1,7 +1,7 @@
 {
   "name": "@validpay/react-native-sdk",
-  "version": "1.4.0",
-  "description": "ValidPay verification SDK for React Native — 8 patented protections for document authenticity",
+  "version": "2.0.0",
+  "description": "ValidPay SDK for React Native: seal documents with End-Cell (a three-way key split) and verify them on the phone",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "files": [
@@ -15,14 +15,10 @@
     "prepublishOnly": "npm run build"
   },
   "peerDependencies": {
-    "@react-native-async-storage/async-storage": ">=1.19.0",
     "react-native": ">=0.70.0"
   },
   "peerDependenciesMeta": {
     "react-native": {
-      "optional": true
-    },
-    "@react-native-async-storage/async-storage": {
       "optional": true
     }
   },
@@ -43,7 +39,7 @@
     "document",
     "encryption",
     "aes-256-gcm",
-    "blind-escrow"
+    "tamper-evident"
   ],
   "license": "MIT",
   "repository": {

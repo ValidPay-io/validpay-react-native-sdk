@@ -2,6 +2,8 @@ import { ValidPayError } from './errors';
 import type { CryptoProvider } from './types';
 
 const KEY_BYTES = 32;
+const IV_BYTES = 12;
+const TAG_BYTES = 16;
 
 let _provider: CryptoProvider | null = null;
 
@@ -68,7 +70,7 @@ function utf8Encode(s: string): Uint8Array {
   return new TextEncoder().encode(s);
 }
 
-function utf8Decode(b: Uint8Array): string {
+export function utf8Decode(b: Uint8Array): string {
   return new TextDecoder('utf-8', { fatal: false }).decode(b);
 }
 
@@ -121,14 +123,46 @@ export async function decrypt(
   keyBase64: string,
   aad?: string,
 ): Promise<string> {
+  return utf8Decode(await decryptBytes(ciphertext, keyBase64, aad));
+}
+
+/** Decrypt a ValidPay-format base64 blob to raw bytes (a sealed file:
+ *  PDF, image, ...). {@link decrypt} is the UTF-8 text form.
+ *
+ *  Second reader on the kits (item 1): a document sealed on the ValidPay
+ *  dashboard is stored as iv || ciphertext || authTag (WebCrypto's order),
+ *  not the kit's iv || authTag || ciphertext. When the provider cannot open
+ *  the blob as given, the kit re-packs it into the kit's order and tries
+ *  once more, as the website's verifier does. The kit keeps WRITING its own
+ *  order, and the provider contract is unchanged. */
+export async function decryptBytes(
+  ciphertext: string,
+  keyBase64: string,
+  aad?: string,
+): Promise<Uint8Array> {
   const provider = getCryptoProvider();
   const key = decodeKey(keyBase64);
-  const plaintextBytes = await provider.decrypt(
-    ciphertext,
-    key,
-    aad ? utf8Encode(aad) : undefined,
-  );
-  return utf8Decode(plaintextBytes);
+  const aadBytes = aad ? utf8Encode(aad) : undefined;
+  try {
+    return await provider.decrypt(ciphertext, key, aadBytes);
+  } catch (first) {
+    let buf: Uint8Array;
+    try {
+      buf = base64ToBytes(ciphertext);
+    } catch {
+      throw first;
+    }
+    if (buf.length < IV_BYTES + TAG_BYTES + 1) throw first;
+    const repacked = new Uint8Array(buf.length);
+    repacked.set(buf.subarray(0, IV_BYTES), 0);
+    repacked.set(buf.subarray(buf.length - TAG_BYTES), IV_BYTES);
+    repacked.set(buf.subarray(IV_BYTES, buf.length - TAG_BYTES), IV_BYTES + TAG_BYTES);
+    try {
+      return await provider.decrypt(bytesToBase64(repacked), key, aadBytes);
+    } catch {
+      throw first;
+    }
+  }
 }
 
 /**
@@ -171,7 +205,7 @@ export async function computeCommitmentHash(ciphertextB64: string): Promise<stri
 }
 
 // ---------------------------------------------------------------------------
-// Split-key (Patent C) — XOR-based 2-of-2 secret sharing.
+// Two-share keys (XOR 2-of-2): kept to open documents sealed before 2026-07-22.
 // Synchronous: combineKeyShares needs no entropy at all; splitKey relies on
 // globalThis.crypto.getRandomValues, which is available on every modern JS
 // runtime (Node 19+, browsers, RN with `react-native-get-random-values`).
@@ -245,6 +279,34 @@ export function splitKeyPieces(keyBase64: string, pieceCount: number): string[] 
   return [bytesToBase64(shareA), ...pieces.map((b) => bytesToBase64(b))];
 }
 
+/**
+ * {@link splitKeyPieces} with the random bytes from the configured crypto
+ * provider (`getRandomBytes`), so a seal needs nothing beyond the provider
+ * (second reader on the kits, item 7: the synchronous form needs
+ * `globalThis.crypto.getRandomValues`, which bare React Native lacks).
+ */
+export async function splitKeyPiecesWithProvider(keyBase64: string, pieceCount: number): Promise<string[]> {
+  if (!Number.isInteger(pieceCount) || pieceCount < 1) {
+    throw new ValidPayError('invalid_argument', 'pieceCount must be >= 1');
+  }
+  const keyBytes = decodeKey(keyBase64);
+  const random = await getCryptoProvider().getRandomBytes(KEY_BYTES * pieceCount);
+  if (!(random instanceof Uint8Array) || random.length !== KEY_BYTES * pieceCount) {
+    throw new ValidPayError('missing_crypto', 'The crypto provider returned the wrong number of random bytes');
+  }
+  const shareA = random.slice(0, KEY_BYTES);
+  const remainder = new Uint8Array(KEY_BYTES);
+  for (let i = 0; i < KEY_BYTES; i++) remainder[i] = keyBytes[i] ^ shareA[i];
+  const pieces: Uint8Array[] = [];
+  for (let p = 1; p < pieceCount; p++) {
+    const piece = random.slice(KEY_BYTES * p, KEY_BYTES * (p + 1));
+    for (let i = 0; i < KEY_BYTES; i++) remainder[i] ^= piece[i];
+    pieces.push(piece);
+  }
+  pieces.push(remainder); // last piece absorbs the remainder
+  return [bytesToBase64(shareA), ...pieces.map((b) => bytesToBase64(b))];
+}
+
 /** Reconstruct an AES-256 key from ShareA + every server-side piece (XOR). */
 export function combineKeyPieces(shareA: string, pieces: string[]): string {
   if (pieces.length < 1) {
@@ -265,7 +327,7 @@ export function combineKeyPieces(shareA: string, pieces: string[]): string {
 }
 
 // ---------------------------------------------------------------------------
-// Selective field disclosure (Patent E)
+// Per-field encryption (documents sealed before 2026-07-22)
 // ---------------------------------------------------------------------------
 
 /**

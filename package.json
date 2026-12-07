@@ -1,6 +1,6 @@
 {
   "name": "@validpay/react-native-sdk",
-  "version": "1.5.0",
+  "version": "2.0.0",
   "description": "ValidPay SDK for React Native: seal documents with End-Cell (a three-way key split) and verify them on the phone",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

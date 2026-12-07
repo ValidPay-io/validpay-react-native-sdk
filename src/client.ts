@@ -144,7 +144,7 @@ export class ValidPayClient {
   // ---------------------------------------------------------------------------
 
   /**
-   * Encrypt `payload` locally and seal it. Since 1.5.0 this seals with
+   * Encrypt `payload` locally and seal it. Since 2.0.0 this seals with
    * **End-Cell** (the key is split three ways: the QR's piece, returned as
    * `key`, one piece for the platform and one for the KeyHalve rail; no
    * single party can unseal it alone). `qrMac` is the document's one-time

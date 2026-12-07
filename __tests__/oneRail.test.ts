@@ -1,4 +1,4 @@
-// 1.5.0: the one-rail kit (VP-052, VP-196 React Native).
+// 2.0.0: the one-rail kit (VP-052, VP-196 React Native).
 import { ed25519 } from '@noble/curves/ed25519';
 import { ValidPayClient } from '../src/client';
 import { configure } from '../src/index';

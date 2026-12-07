@@ -7,7 +7,7 @@
  * XOR-combines the verified rail share with the platform share(s) (from the
  * ValidPay API) and ShareA.
  *
- * Since 1.5.0 (a port of the Node kit's rail client):
+ * Since 2.0.0 (a port of the Node kit's rail client):
  * - the document's anti-fake code (`qrMac`, the verify URL's `?m=`) is sent;
  *   the rail's two refusals surface as `qr_mac_required` / `qr_mac_invalid`,
  *   never as "rail down";

@@ -57,3 +57,17 @@ test('no AsyncStorage is left in the package or its test setup', () => {
   expect(jestConfig).not.toMatch(/async-storage|asyncStorage/i);
   expect(readdirSync(join(root, '__tests__')).join(' ')).not.toMatch(/__mocks__/);
 });
+
+describe('the release (2026-12-07, Command\'s approved versions)', () => {
+  const read = (f: string) => readFileSync(join(root, f), 'utf8');
+  it('package.json and the CHANGELOG say 2.0.0, undated until it is published, with what to change', () => {
+    const version = JSON.parse(read('package.json')).version;
+    expect(version).toBe('2.0.0');
+    const top = read('CHANGELOG.md').match(/^## \[([^\]]+)\] - (.+)$/m);
+    expect(top?.[1]).toBe(version);
+    expect(top?.[2]?.trim()).toBe('unreleased');
+    expect(read('CHANGELOG.md')).toContain('**Upgrading from 1.4.0 (breaking): what to change.**');
+    const lock = JSON.parse(read('package-lock.json'));
+    expect([lock.version, lock.packages[''].version]).toEqual([version, version]);
+  });
+});

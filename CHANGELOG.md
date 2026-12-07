@@ -5,7 +5,25 @@ All notable changes to the ValidPay React Native SDK will be documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.5.0] - unreleased
+## [2.0.0] - unreleased
+
+**Upgrading from 1.4.0 (breaking): what to change.**
+- Every seal now splits the key three ways (End-Cell). Put the one-time
+  anti-fake code in the verify URL: `buildVerifyUrl(retrievalId, key, { qrMac })`,
+  and pass it when verifying: `verifyIntent(id, key, { qrMac })`. A link
+  without it does not open.
+- Stop calling `createIntentBatch`, `createSplitKeyIntent` and
+  `createSelectiveIntent`, and stop passing `splitKey` / `selective` to
+  `createBoundIntent`: they now throw `ValidPayError('retired')`. Call
+  `createIntent()` instead.
+- Remove `OfflineCache` from your app (and, if nothing else uses it, the
+  `@react-native-async-storage/async-storage` package you installed for it).
+- `verifyIntent` can now return a sealed file (`payloadKind: 'document'`):
+  handle that case beside the data case.
+- Handle `qr_mac_missing` on a seal (revoke that document and seal again)
+  and `rail_binding_missing` on a verify (treat the document as not
+  genuine).
+- Documents sealed before keep verifying; nothing to change for them.
 
 ### Changed
 
@@ -132,7 +150,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pre-processes JPEG/PNG with their image library).
 - **Revocation** — `revokeIntent` / `reinstateIntent`.
 - **`OfflineCache`** — a local cache backed by AsyncStorage (optional peer
-  dependency) with staleness tracking (removed in 1.5.0).
+  dependency) with staleness tracking (removed in 2.0.0).
 - **79 automated tests** across `crypto`, `client`, `timelock`, and `offline`.
 
 ### Notes
@@ -140,7 +158,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AES-GCM and SHA-256 are pluggable; install once at startup with
   `configure({ crypto })`.
 - AsyncStorage was an optional peer dependency (for `OfflineCache`, removed
-  in 1.5.0).
+  in 2.0.0).
 - Decryption keys are not persisted, neither in the cache nor on the wire.
   They live only on the QR code (or equivalent) and in transient memory
   during a single verify call.

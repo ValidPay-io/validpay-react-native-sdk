@@ -64,3 +64,37 @@ export class ValidPayError extends Error {
     Object.setPrototypeOf(this, ValidPayError.prototype);
   }
 }
+
+/**
+ * The document is past its end date and the API no longer hands out its key
+ * piece (the API's EXPIRED_KEY_REFUSAL_ENABLED, off by default; while it is
+ * off an expired document still opens, with `timeLockStatus: 'expired'`).
+ * Still a ValidPayError with `code: 'intent_expired'`; `message` is the API's
+ * own sentence ("This document expired on <date>. Ask the issuer for a
+ * current one.") and `expiredAt` the end date (ISO 8601) when the API gives it.
+ */
+export class IntentExpiredError extends ValidPayError {
+  readonly expiredAt: string | null;
+
+  constructor(message: string, options?: { details?: unknown; expiredAt?: string | null }) {
+    super('intent_expired', message, { details: options?.details });
+    this.name = 'IntentExpiredError';
+    this.expiredAt = options?.expiredAt ?? null;
+    // ValidPayError sets its own prototype (ES5); set this class's again.
+    Object.setPrototypeOf(this, IntentExpiredError.prototype);
+  }
+}
+
+/** The public fragment endpoint said no (`error` set): the error to raise.
+ *  intent_expired becomes IntentExpiredError, with the API's own sentence and
+ *  end date; every other refusal is unchanged. */
+export function fragmentRefusal(body: { error?: string; message?: unknown; expired_at?: unknown }): ValidPayError {
+  const code = body.error ?? 'fragment_refused';
+  if (code === 'intent_expired') {
+    return new IntentExpiredError(
+      typeof body.message === 'string' && body.message.length > 0 ? body.message : `Fragment retrieval failed: ${code}`,
+      { details: body, expiredAt: typeof body.expired_at === 'string' ? body.expired_at : null },
+    );
+  }
+  return new ValidPayError(code, `Fragment retrieval failed: ${code}`, { details: body });
+}

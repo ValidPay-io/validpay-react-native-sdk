@@ -1,4 +1,4 @@
-import { ValidPayError } from './errors';
+import { ValidPayError, fragmentRefusal } from './errors';
 import {
   buildAad,
   buildKeyMap,
@@ -235,7 +235,7 @@ export class ValidPayClient {
       false,
     );
     if (data?.error) {
-      throw new ValidPayError(data.error, `Fragment retrieval failed: ${data.error}`, { details: data });
+      throw fragmentRefusal(data);
     }
     const pieces = data?.pieces;
     if (!pieces || Object.keys(pieces).length === 0) {
@@ -428,9 +428,7 @@ export class ValidPayClient {
       false,
     );
     if (fragment?.error) {
-      throw new ValidPayError(fragment.error, `Fragment retrieval failed: ${fragment.error}`, {
-        details: fragment,
-      });
+      throw fragmentRefusal(fragment);
     }
     const shareB = fragment?.fragment_b;
     if (!shareB) {
@@ -524,9 +522,7 @@ export class ValidPayClient {
         false,
       );
       if (fragment?.error) {
-        throw new ValidPayError(fragment.error, `Fragment retrieval failed: ${fragment.error}`, {
-          details: fragment,
-        });
+        throw fragmentRefusal(fragment);
       }
       const shareB = fragment?.fragment_b;
       if (!shareB) {

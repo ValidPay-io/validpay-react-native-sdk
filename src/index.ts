@@ -5,7 +5,7 @@ export type {
   CreateBoundIntentOptions,
   BatchIntentInput,
 } from './client';
-export { ValidPayError } from './errors';
+export { ValidPayError, IntentExpiredError } from './errors';
 export { computeBindingHash, compareBindingHashes } from './binding';
 export {
   generateKey,

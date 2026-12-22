@@ -69,6 +69,8 @@ export interface CreateBoundIntentOptions {
   policy?: Record<string, string[]>;
   validFrom?: string | null;
   validUntil?: string | null;
+  /** Seal on behalf of one of your businesses (platform delegation). */
+  onBehalfOf?: OnBehalfOf;
 }
 
 export interface BatchIntentInput {
@@ -624,6 +626,8 @@ export class ValidPayClient {
     return this.createIntent(documentType, boundPayload, {
       validFrom: opts.validFrom,
       validUntil: opts.validUntil,
+      // R1: the vouched business travels as in every other seal (absent: unchanged).
+      onBehalfOf: opts.onBehalfOf,
     });
   }
 

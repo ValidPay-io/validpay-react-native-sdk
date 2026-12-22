@@ -74,6 +74,9 @@ export interface VerifyUrlOptions {
   /** The seal result's one-time anti-fake code (`qrMac`). The document does
    *  not open without it. */
   qrMac?: string;
+  // W8 (Dec 22), off by default (today's behaviour): `requireQrMac: true`
+  // refuses a link without `qrMac` (qr_mac_required) instead of building it.
+  requireQrMac?: boolean;
 }
 
 /** base64 → base64url. Phone scanners + share-sheets mangle `+`, `/`, and `=`
@@ -108,6 +111,12 @@ export function buildVerifyUrl(
   if (opts.qrMac !== undefined && !/^[A-Za-z0-9_-]{8,16}$/.test(opts.qrMac)) {
     throw new ValidPayError(
       'invalid_argument',
+      "qrMac must be the seal result's qrMac (8-16 characters of A-Z a-z 0-9 _ -)",
+    );
+  }
+  if (opts.requireQrMac === true && opts.qrMac === undefined) {
+    throw new ValidPayError(
+      'qr_mac_required',
       "qrMac must be the seal result's qrMac (8-16 characters of A-Z a-z 0-9 _ -)",
     );
   }

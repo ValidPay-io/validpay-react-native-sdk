@@ -31,12 +31,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `buildVerifyUrl` takes `tenant`: with it the link is the API's own form (`?t=<tenant>&m=`); without it, as before.
 - **`createQuickCryptoProvider(QuickCrypto)`**: the crypto provider for
   `react-native-quick-crypto` (0.7 and 1.x), ready to use. The module is
   passed in; the SDK still depends on no native module.
 
 ### Changed
 
+- Texts that named the verify URL's code `?m=` now say `m=`.
 - **`configure()` tries the crypto provider on known values** and returns a
   promise. A wrong provider rejects with
   `ValidPayError('crypto_provider_invalid')`, which names the call and what it

@@ -187,6 +187,8 @@ const placement: QrPlacement = { anchor: 'bottom-right', x: 36, y: 36, width: 90
 const { x, y, size } = resolveQrRect(placement, pageWidthPt, pageHeightPt); // bottom-left points
 ```
 
+Pass `tenant: "validpay"` to get the API's own form, `…/verify/<id>?t=validpay&m=<code>#key=…`; without it the link is `…/verify/<id>?m=<code>#key=…`. Both open.
+
 The placement contract is shared with the Node and Python SDKs and the
 developer console's "Try it" tool. Keep the QR at least 72pt (1in) wide
 (`MIN_RECOMMENDED_QR_PT`). To stamp a PDF, do it where you build the PDF, or

@@ -11,7 +11,11 @@ const root = join(__dirname, '..');
 const read = (p: string) => readFileSync(join(root, p), 'utf8');
 
 const ALLOWED: Record<string, string[]> = {
-  'README.md': ['// The URL the QR encodes: the code as ?m=, the key piece in the #key= fragment'],
+  'README.md': [
+    '// The URL the QR encodes: the code as ?m=, the key piece in the #key= fragment',
+    // His approved words (W-88: a, Dec 22): the no-tenant link, as it is written.
+    'Pass `tenant: "validpay"` to get the API\'s own form, `…/verify/<id>?t=validpay&m=<code>#key=…`; without it the link is `…/verify/<id>?m=<code>#key=…`. Both open.',
+  ],
   'src/pdf.ts': ['(with no tenant the code comes first, as ?m=; with neither the bare shape'],
   'src/rail.ts': ["const macQuery = opts.qrMac !== undefined ? `?m=${encodeURIComponent(opts.qrMac)}` : '';"],
 };

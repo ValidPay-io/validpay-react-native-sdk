@@ -1,4 +1,5 @@
 import { ValidPayError } from './errors';
+import { checkCryptoProvider } from './providerCheck';
 import type { CryptoProvider } from './types';
 
 const KEY_BYTES = 32;
@@ -6,14 +7,39 @@ const IV_BYTES = 12;
 const TAG_BYTES = 16;
 
 let _provider: CryptoProvider | null = null;
+/** The provider's check, running or passed; null before it and after a failure. */
+let _check: Promise<void> | null = null;
 
-/** Install the AES-256-GCM + SHA-256 backend. Call once at startup. */
+/**
+ * Install the AES-256-GCM + SHA-256 backend. Call once at startup. It is
+ * checked at its first use; `configure()` does the same and checks at once.
+ */
 export function setCryptoProvider(provider: CryptoProvider): void {
   _provider = provider;
+  _check = null;
+}
+
+/**
+ * The configured provider, once it has passed `checkCryptoProvider` (run once
+ * for each provider). A failure is not kept: the next call checks again, so a
+ * native module that loads late works as soon as it is there, and a wrong
+ * provider fails every time.
+ */
+export async function checkedCryptoProvider(): Promise<CryptoProvider> {
+  const provider = getCryptoProvider();
+  if (!_check) {
+    const check = checkCryptoProvider(provider);
+    _check = check;
+    check.catch(() => {
+      if (_check === check) _check = null;
+    });
+  }
+  await _check;
+  return provider;
 }
 
 /** Retrieve the configured provider. Throws if `setCryptoProvider` was never called. */
-export function getCryptoProvider(): CryptoProvider {
+function getCryptoProvider(): CryptoProvider {
   if (!_provider) {
     throw new ValidPayError(
       'not_configured',
@@ -96,7 +122,7 @@ function decodeKey(keyBase64: string): Uint8Array {
 
 /** Generate a fresh AES-256 key as a base64 string (32 random bytes). */
 export async function generateKey(): Promise<string> {
-  const provider = getCryptoProvider();
+  const provider = await checkedCryptoProvider();
   const bytes = await provider.getRandomBytes(KEY_BYTES);
   return bytesToBase64(bytes);
 }
@@ -112,7 +138,7 @@ export async function encrypt(
   keyBase64: string,
   aad?: string,
 ): Promise<string> {
-  const provider = getCryptoProvider();
+  const provider = await checkedCryptoProvider();
   const key = decodeKey(keyBase64);
   return provider.encrypt(utf8Encode(plaintext), key, aad ? utf8Encode(aad) : undefined);
 }
@@ -140,7 +166,7 @@ export async function decryptBytes(
   keyBase64: string,
   aad?: string,
 ): Promise<Uint8Array> {
-  const provider = getCryptoProvider();
+  const provider = await checkedCryptoProvider();
   const key = decodeKey(keyBase64);
   const aadBytes = aad ? utf8Encode(aad) : undefined;
   try {
@@ -200,7 +226,7 @@ function epochMs(iso?: string | null): number | null {
  * swapped the blob — the verifier recomputes SHA-256(ciphertext) and compares.
  */
 export async function computeCommitmentHash(ciphertextB64: string): Promise<string> {
-  const provider = getCryptoProvider();
+  const provider = await checkedCryptoProvider();
   return provider.sha256(utf8Encode(ciphertextB64));
 }
 
@@ -290,7 +316,8 @@ export async function splitKeyPiecesWithProvider(keyBase64: string, pieceCount: 
     throw new ValidPayError('invalid_argument', 'pieceCount must be >= 1');
   }
   const keyBytes = decodeKey(keyBase64);
-  const random = await getCryptoProvider().getRandomBytes(KEY_BYTES * pieceCount);
+  const provider = await checkedCryptoProvider();
+  const random = await provider.getRandomBytes(KEY_BYTES * pieceCount);
   if (!(random instanceof Uint8Array) || random.length !== KEY_BYTES * pieceCount) {
     throw new ValidPayError('missing_crypto', 'The crypto provider returned the wrong number of random bytes');
   }

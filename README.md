@@ -26,25 +26,35 @@ npm install @validpay/react-native-sdk
 
 ## Setup: a crypto backend
 
-React Native has no Web Crypto. Sealing takes its random bytes from the
-provider's `getRandomBytes`, so nothing else needs installing. Apps choose their own AES-256-GCM
-implementation (`react-native-quick-crypto`, `expo-crypto` plus a GCM library,
-...) and inject it once at startup; the SDK bundles no native module.
+React Native has no Web Crypto and the SDK bundles no native module: your app
+hands the SDK its AES-256-GCM and SHA-256 once, at startup. With
+[`react-native-quick-crypto`][quick-crypto] (0.7 or 1.x, installed as its own
+README says), put this in your app's entry file:
 
 ```ts
-import { configure, type CryptoProvider } from '@validpay/react-native-sdk';
+import QuickCrypto from 'react-native-quick-crypto';
+import { configure, createQuickCryptoProvider } from '@validpay/react-native-sdk';
 
-class MyCryptoProvider implements CryptoProvider {
-  async getRandomBytes(length: number): Promise<Uint8Array> { /* ... */ }
-  // AES-256-GCM, fresh 12-byte IV. Return base64(iv[12] || authTag[16] || ciphertext).
-  // When `aad` is given, pass it to the cipher so the tag covers it.
-  async encrypt(plaintext: Uint8Array, key: Uint8Array, aad?: Uint8Array): Promise<string> { /* ... */ }
-  async decrypt(ciphertext: string, key: Uint8Array, aad?: Uint8Array): Promise<Uint8Array> { /* ... */ }
-  async sha256(data: Uint8Array): Promise<string> { /* hex digest */ }
-}
-
-configure({ crypto: new MyCryptoProvider() });
+configure({ crypto: createQuickCryptoProvider(QuickCrypto) }).catch(console.error);
 ```
+
+`configure` tries the provider on known values. When one comes out wrong, its
+promise rejects with a `ValidPayError`, code `crypto_provider_invalid`, whose
+message names the call and what it must do. Every later seal and verify throws
+the same error: nothing is sealed or opened with a provider that did not pass.
+
+With another library, pass an object with these four methods (the
+`CryptoProvider` type). Sealing takes its random bytes from it too, so nothing
+else needs installing.
+
+| Method | What it must do |
+|---|---|
+| `getRandomBytes(length)` | Give a `Uint8Array` of that many fresh random bytes. |
+| `encrypt(plaintext, key, aad?)` | AES-256-GCM with a fresh random 12-byte IV. Pass `aad` to the cipher when it is given. Give `base64(iv[12] \|\| authTag[16] \|\| ciphertext)`. |
+| `decrypt(ciphertext, key, aad?)` | Open that same form and give the bytes as a `Uint8Array`. Throw when the tag does not match. |
+| `sha256(data)` | Hash the bytes themselves, not their base64 text. Give lower-case hex. |
+
+[quick-crypto]: https://github.com/margelo/react-native-quick-crypto
 
 ## Quick start
 
@@ -204,6 +214,9 @@ which says what to do next.
 `details` never carries key material: pieces, fragments and signatures are
 shown as `"[withheld]"`.
 
+`crypto_provider_invalid` means the crypto provider your app gave to
+`configure` answers wrongly: see [Setup](#setup-a-crypto-backend).
+
 `rail_binding_missing` means the API says this document's rail piece is
 content-bound but the rail's answer carries no content binding: treat the
 document as not genuine.
@@ -224,6 +237,9 @@ seal again.
 - `OfflineCache` is removed (and with it the optional AsyncStorage peer
   dependency).
 - A seal uses the crypto provider's random bytes; no polyfill is needed.
+- A crypto provider copied from the 1.4 README does not pass `configure()`: it
+  hashed the wrong bytes and left out `aad`. See
+  [Setup](#setup-a-crypto-backend).
 
 ## License
 

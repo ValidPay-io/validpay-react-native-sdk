@@ -7,7 +7,7 @@ import {
   decrypt,
   decryptBytes,
   decryptFields,
-  getCryptoProvider,
+  checkedCryptoProvider,
   utf8Decode,
   encrypt,
   encryptFields,
@@ -321,11 +321,13 @@ export class ValidPayClient {
     let decryptionKey = key;
     if (data.end_cell) {
       // The anti-fake code goes to the rail, and the rail's content binding is
-      // checked against the commitment of the ciphertext received.
+      // checked against the commitment of the ciphertext received. Hashed
+      // before either is asked: a crypto provider that did not pass stops here.
+      const expectedCommitmentHex = await computeCommitmentHash(data.encrypted_payload);
       const [platformPieces, railPiece] = await Promise.all([
         this.fetchPieces(retrievalId),
         fetchRailPiece(fetch, this.railBaseUrl, this.railPublicKeySpki, retrievalId, {
-          expectedCommitmentHex: await computeCommitmentHash(data.encrypted_payload),
+          expectedCommitmentHex,
           qrMac: opts.qrMac,
           timeoutMs: this.timeoutMs,
           // The API's own answer decides whether the rail must answer sig_v 2.
@@ -854,7 +856,7 @@ async function payloadFromBytes(
     if (!hasFileMetadata) {
       throw new ValidPayError('invalid_payload', 'Decrypted payload is not valid JSON');
     }
-    const sha256 = await getCryptoProvider().sha256(bytes);
+    const sha256 = await (await checkedCryptoProvider()).sha256(bytes);
     const document = {
       contentType: data.file_content_type ?? null,
       byteSize: bytes.length,

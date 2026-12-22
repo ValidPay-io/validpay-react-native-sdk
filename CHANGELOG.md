@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `createSelectiveIntent`, and stop passing `splitKey` / `selective` to
   `createBoundIntent`: they now throw `ValidPayError('retired')`. Call
   `createIntent()` instead.
+- Replace a crypto provider copied from the 1.4.0 README: its `sha256` hashed
+  the base64 text instead of the bytes, and its `encrypt` / `decrypt` left out
+  `aad`. `configure()` now refuses it. For `react-native-quick-crypto`, use
+  `createQuickCryptoProvider(QuickCrypto)`.
 - Remove `OfflineCache` from your app (and, if nothing else uses it, the
   `@react-native-async-storage/async-storage` package you installed for it).
 - `verifyIntent` can now return a sealed file (`payloadKind: 'document'`):
@@ -25,8 +29,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   genuine).
 - Documents sealed before keep verifying; nothing to change for them.
 
+### Added
+
+- **`createQuickCryptoProvider(QuickCrypto)`**: the crypto provider for
+  `react-native-quick-crypto` (0.7 and 1.x), ready to use. The module is
+  passed in; the SDK still depends on no native module.
+
 ### Changed
 
+- **`configure()` tries the crypto provider on known values** and returns a
+  promise. A wrong provider rejects with
+  `ValidPayError('crypto_provider_invalid')`, which names the call and what it
+  must do, and every seal and verify throws the same error.
 - An API refusal now says what to do: `ValidPayError.message` ends with the
   API's own sentence, and `code` / `status` / `details` are the API's. The
   README lists the codes: `verified_account_required`,

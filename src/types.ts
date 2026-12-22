@@ -66,7 +66,9 @@ export interface BindingComparisonResult {
  * React Native does not include Web Crypto by default, and different apps
  * pick different crypto libraries (expo-crypto, react-native-quick-crypto,
  * etc.). Rather than forcing a particular dependency, the SDK requires the
- * consumer to inject an implementation via `configure({ crypto })`.
+ * consumer to inject an implementation via `configure({ crypto })`, which
+ * tries it on known values. `createQuickCryptoProvider` makes one from
+ * `react-native-quick-crypto`.
  *
  * Wire-format contract — `encrypt` MUST return a base64 string of:
  *

@@ -86,7 +86,7 @@ console.log(verified.issuerVerified);    // true once the issuer's business is v
 ### The anti-fake code (`qrMac`)
 
 When a document is sealed, the KeyHalve rail issues a short code for it,
-**once**. The verify URL must carry it (`?m=`), or the document does not open.
+**once**. The verify URL must carry it (`m=`), or the document does not open.
 Keep it with the document; it cannot be issued again. A verifier passes the
 scanned URL's `m` value as `qrMac`; if it is missing or wrong, `verifyIntent`
 throws `ValidPayError` with code `qr_mac_required` or `qr_mac_invalid`.

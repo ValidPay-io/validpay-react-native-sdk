@@ -8,7 +8,7 @@
  * ValidPay API) and ShareA.
  *
  * Since 2.0.0 (a port of the Node kit's rail client):
- * - the document's anti-fake code (`qrMac`, the verify URL's `?m=`) is sent;
+ * - the document's anti-fake code (`qrMac`, the verify URL's `m=`) is sent;
  *   the rail's two refusals surface as `qr_mac_required` / `qr_mac_invalid`,
  *   never as "rail down";
  * - a content binding (`sig_v` 2: `commitment` + `commitment_sig`) has its
@@ -26,7 +26,7 @@ export const KEYHALVE_RAIL_BASE_URL = 'https://rail.keyhalve.com';
 export const KEYHALVE_RAIL_PUBLIC_KEY_SPKI_B64 =
   'MCowBQYDK2VwAyEAngOcqC4hL467C9RyWUh4bAQD3Fohi9zqhY+l65bul6w=';
 
-/** The anti-fake code's shape (the verify URL's `?m=`). */
+/** The anti-fake code's shape (the verify URL's `m=`). */
 export const QR_MAC_RE = /^[A-Za-z0-9_-]{8,16}$/;
 const COMMITMENT_HEX_RE = /^[0-9a-f]{64}$/;
 const DEFAULT_RAIL_TIMEOUT_MS = 15_000;
@@ -71,7 +71,7 @@ interface RailPieceResponse {
 export interface RailFetchOptions {
   /** The commitment computed locally over the ciphertext received. */
   expectedCommitmentHex?: string;
-  /** The verify URL's `?m=` anti-fake code. */
+  /** The verify URL's `m=` anti-fake code. */
   qrMac?: string;
   /** Time limit for the rail call (ms). Default 15 000. */
   timeoutMs?: number;
@@ -127,7 +127,7 @@ export async function fetchRailPiece(
     if (errCode === 'mac_required') {
       throw new ValidPayError(
         'qr_mac_required',
-        "This document needs its anti-fake code: pass the verify URL's `?m=` value as qrMac.",
+        "This document needs its anti-fake code: pass the verify URL's `m=` value as qrMac.",
       );
     }
     throw new ValidPayError('rail_error', `Rail returned 403${errCode ? ` (${errCode})` : ''}`);

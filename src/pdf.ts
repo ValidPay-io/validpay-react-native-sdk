@@ -69,6 +69,8 @@ export const MIN_RECOMMENDED_QR_PT = 72;
 export interface VerifyUrlOptions {
   /** Web origin that serves `/verify`. Default `'https://verify.keyhalve.com'`. */
   baseUrl?: string;
+  /** Tenant slug for the branded verify page — emitted as `?t=` (e.g. `'validpay'`). */
+  tenant?: string;
   /** The seal result's one-time anti-fake code (`qrMac`). The document does
    *  not open without it. */
   qrMac?: string;
@@ -84,7 +86,10 @@ function toBase64Url(b64: string): string {
 /**
  * Build the canonical verify URL the QR encodes:
  *
- *     <baseUrl>/verify/<retrievalId>#key=<base64url(key)>
+ *     <baseUrl>/verify/<retrievalId>[?t=<tenant>][&m=<qrMac>]#key=<base64url(key)>
+ *
+ * (with no tenant the code comes first, as ?m=; with neither the bare shape
+ * is emitted byte-identically)
  *
  * The key rides in the URL FRAGMENT (`#key=`), which browsers never send to
  * any server. Feed the result to a QR component to display it.
@@ -106,8 +111,14 @@ export function buildVerifyUrl(
       "qrMac must be the seal result's qrMac (8-16 characters of A-Z a-z 0-9 _ -)",
     );
   }
+  if (opts.tenant !== undefined && opts.tenant === '') {
+    throw new ValidPayError('invalid_argument', 'tenant must be non-empty when given');
+  }
   const base = (opts.baseUrl ?? 'https://verify.keyhalve.com').replace(/\/+$/, '');
-  const query = opts.qrMac ? `?m=${encodeURIComponent(opts.qrMac)}` : '';
+  const params: string[] = [];
+  if (opts.tenant !== undefined) params.push(`t=${encodeURIComponent(opts.tenant)}`);
+  if (opts.qrMac) params.push(`m=${encodeURIComponent(opts.qrMac)}`);
+  const query = params.length > 0 ? `?${params.join('&')}` : '';
   return `${base}/verify/${encodeURIComponent(retrievalId)}${query}#key=${toBase64Url(key)}`;
 }
 

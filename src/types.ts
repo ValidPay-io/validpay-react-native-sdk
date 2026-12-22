@@ -9,7 +9,7 @@ export interface CreateIntentResult {
   retrievalId: string;
   key: string;
   /** The one-time anti-fake code the KeyHalve rail issues at sealing. The
-   *  verify URL must carry it (`?m=`) or the document does not open. */
+   *  verify URL must carry it (`m=`) or the document does not open. */
   qrMac?: string;
 }
 

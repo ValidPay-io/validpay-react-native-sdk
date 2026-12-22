@@ -214,7 +214,7 @@ export class ValidPayClient {
       throw new ValidPayError('invalid_response', 'API response missing retrieval_id', { details: data });
     }
     // The anti-fake code is issued ONCE, here; the document does not open without it.
-    // Second reader on the kits: a 201 without it fails loudly, never a URL with no ?m=.
+    // Second reader on the kits: a 201 without it fails loudly, never a URL with no m=.
     if (typeof data.qr_mac !== 'string' || !QR_MAC_RE.test(data.qr_mac)) {
       throw new ValidPayError(
         'qr_mac_missing',
@@ -262,7 +262,7 @@ export class ValidPayClient {
   /**
    * Fetch a sealed document and decrypt it locally (no API key needed).
    * `key` may be standard base64 or the base64url form a verify link carries.
-   * Pass the verify URL's `?m=` anti-fake code as `opts.qrMac`; documents
+   * Pass the verify URL's `m=` anti-fake code as `opts.qrMac`; documents
    * sealed with one do not open without it.
    */
   async verifyIntent(
@@ -275,7 +275,7 @@ export class ValidPayClient {
     if (opts.qrMac !== undefined && !QR_MAC_RE.test(opts.qrMac)) {
       throw new ValidPayError(
         'invalid_argument',
-        "qrMac must be the verify URL's `?m=` value (8-16 characters of A-Z a-z 0-9 _ -)",
+        "qrMac must be the verify URL's `m=` value (8-16 characters of A-Z a-z 0-9 _ -)",
       );
     }
     key = fromBase64Url(key);

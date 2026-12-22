@@ -33,7 +33,8 @@ function withholdKeyMaterial(value: unknown, depth = 0): unknown {
  * Raised for all errors originating from the ValidPay SDK or API.
  *
  * `code` is a machine-readable identifier (e.g. `"invalid_key"`,
- * `"decryption_failed"`, `"unauthorized"`). `status` is the HTTP status
+ * `"decryption_failed"`, `"invalid_api_key"`); for an API refusal it is the
+ * API's own `error` string and the message ends with the API's sentence. `status` is the HTTP status
  * when the error came from the API. `details` is the error body or extra
  * context when available; key material in it is always "[withheld]".
  */
@@ -41,17 +42,24 @@ export class ValidPayError extends Error {
   readonly code: string;
   readonly status?: number;
   readonly details?: unknown;
+  /**
+   * On a 429: the seconds the API asks you to wait (its `Retry-After`
+   * header, else the body's `retry_after_seconds`). The SDK does not retry
+   * by itself.
+   */
+  readonly retryAfter?: number;
 
   constructor(
     code: string,
     message: string,
-    options?: { status?: number; details?: unknown },
+    options?: { status?: number; details?: unknown; retryAfter?: number },
   ) {
     super(message);
     this.name = 'ValidPayError';
     this.code = code;
     this.status = options?.status;
     this.details = withholdKeyMaterial(options?.details);
+    if (options?.retryAfter !== undefined) this.retryAfter = options.retryAfter;
     // Preserve prototype chain when transpiled to ES5.
     Object.setPrototypeOf(this, ValidPayError.prototype);
   }

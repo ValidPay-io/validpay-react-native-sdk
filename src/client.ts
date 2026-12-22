@@ -778,19 +778,55 @@ export class ValidPayClient {
 
     if (!response.ok) {
       let code = 'http_error';
+      let apiMessage = '';
       if (parsed && typeof parsed === 'object' && parsed !== null) {
         const errCode = (parsed as { error?: unknown }).error;
         if (typeof errCode === 'string') code = errCode;
+        // The API's own sentence says what to do (get verified, confirm the
+        // e-mail, update the payment method, wait).
+        const msg = (parsed as { message?: unknown }).message;
+        if (typeof msg === 'string') apiMessage = msg.trim();
       }
-      throw new ValidPayError(
-        code,
-        `ValidPay API ${method} ${path} failed: ${response.status}`,
-        { status: response.status, details: parsed ?? text },
-      );
+      const retryAfter =
+        response.status === 429 ? retryAfterSeconds(response, parsed) : undefined;
+      let message = `ValidPay API ${method} ${path} failed: ${response.status}`;
+      if (code !== 'http_error') message += ` ${code}`;
+      if (apiMessage) message += ` - ${apiMessage}`;
+      else if (retryAfter !== undefined) message += ` - try again in ${retryAfter}s`;
+      throw new ValidPayError(code, message, {
+        status: response.status,
+        details: parsed ?? text,
+        ...(retryAfter !== undefined ? { retryAfter } : {}),
+      });
     }
 
     return parsed as T;
   }
+}
+
+/**
+ * Seconds to wait from a 429: the `Retry-After` header (seconds or an HTTP
+ * date), else the body's `retry_after_seconds`; undefined when neither is
+ * readable.
+ */
+function retryAfterSeconds(response: Response, body: unknown): number | undefined {
+  let raw: string | null | undefined;
+  try {
+    raw = response.headers?.get?.('retry-after');
+  } catch {
+    raw = undefined;
+  }
+  const value = typeof raw === 'string' ? raw.trim() : '';
+  if (value) {
+    if (/^\d+$/.test(value)) return parseInt(value, 10);
+    const at = Date.parse(value);
+    if (!isNaN(at)) return Math.max(0, Math.ceil((at - Date.now()) / 1000));
+  }
+  if (body && typeof body === 'object') {
+    const s = (body as { retry_after_seconds?: unknown }).retry_after_seconds;
+    if (typeof s === 'number' && isFinite(s) && s >= 0) return Math.ceil(s);
+  }
+  return undefined;
 }
 
 /** base64url (as a verify link carries the key) -> standard padded base64. */

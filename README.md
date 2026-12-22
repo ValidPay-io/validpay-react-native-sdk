@@ -185,8 +185,22 @@ server-side with the Node SDK's `sealDocument`.
 ### Errors
 
 Every SDK and API failure is a `ValidPayError` with `code` (for example
-`not_found`, `unauthorized`, `integrity_failure`, `qr_mac_required`,
+`not_found`, `invalid_api_key`, `integrity_failure`, `qr_mac_required`,
 `qr_mac_invalid`, `retired`), `status` (when the API answered) and `details`.
+When the API refused the call, `message` ends with the API's own sentence,
+which says what to do next.
+
+| `code` | HTTP | Meaning |
+|---|---|---|
+| `missing_api_key` / `invalid_api_key` | 401 | No API key was sent, or it is not a live key. |
+| `api_key_expired` | 401 | The key has ended; create a new key in the developer console. |
+| `insufficient_scope` | 403 | The key lacks the permission named in `details.required_scope`. |
+| `verified_account_required` | 403 | This document type can only be sealed by a verified account (`details.verify_url`). |
+| `email_not_confirmed` | 403 | Confirm the account's e-mail address before sealing. |
+| `document_limit_reached` | 402 | The month's document limit is used (`details.upgrade_url`). |
+| `payment_overdue` | 402 | Sealing is paused until the last payment goes through; sealed documents still verify. |
+| `rate_limited` | 429 | Too many requests; `retryAfter` is the number of seconds to wait. The SDK does not retry by itself. |
+
 `details` never carries key material: pieces, fragments and signatures are
 shown as `"[withheld]"`.
 

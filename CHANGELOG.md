@@ -27,6 +27,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- An API refusal now says what to do: `ValidPayError.message` ends with the
+  API's own sentence, and `code` / `status` / `details` are the API's. The
+  README lists the codes: `verified_account_required`,
+  `email_not_confirmed`, `payment_overdue`, `document_limit_reached`,
+  `api_key_expired`, `insufficient_scope`, `missing_api_key`,
+  `invalid_api_key`, `rate_limited`. A 429 carries
+  `ValidPayError.retryAfter`, the seconds the API asks you to wait.
 - **`createIntent()` seals with End-Cell** (the three-way key split). 1.4.0's
   `createIntent()` sent a single-key seal, which the API has refused since
   2026-07-22.

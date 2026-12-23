@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `@react-native-async-storage/async-storage` package you installed for it).
 - `verifyIntent` can now return a sealed file (`payloadKind: 'document'`):
   handle that case beside the data case.
+- React Native 0.74 is the oldest version the SDK runs on: the signature
+  library it loads needs `TextEncoder`, which React Native's engine, Hermes,
+  has from 0.74 on.
 - Handle `qr_mac_missing` on a seal (revoke that document and seal again)
   and `rail_binding_missing` on a verify (treat the document as not
   genuine).
@@ -86,6 +89,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `splitKey` / `selective` options. Documents sealed with them still verify.
 - The entries below are reworded in today's terms; what each release did is
   unchanged.
+
+### Fixed
+
+- Documents open on a React Native version whose engine has no `TextDecoder`;
+  1.4.0 opened none there.
+- A wrong key or a changed document is `ValidPayError('decryption_failed')` with
+  every crypto provider. Before, the error of an app's own provider came
+  through.
 
 ## [1.4.0] - 2026-07-02
 

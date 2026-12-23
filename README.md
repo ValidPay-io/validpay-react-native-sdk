@@ -24,6 +24,9 @@ others.
 npm install @validpay/react-native-sdk
 ```
 
+It runs on React Native 0.74 and later, with Hermes, the engine React Native
+comes with.
+
 ## Setup: a crypto backend
 
 React Native has no Web Crypto and the SDK bundles no native module: your app

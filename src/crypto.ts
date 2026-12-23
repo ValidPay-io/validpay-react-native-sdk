@@ -96,8 +96,31 @@ function utf8Encode(s: string): Uint8Array {
   return new TextEncoder().encode(s);
 }
 
+/** UTF-8 to text as TextDecoder gives it: bytes that are none become U+FFFD. */
 export function utf8Decode(b: Uint8Array): string {
-  return new TextDecoder('utf-8', { fatal: false }).decode(b);
+  if (typeof TextDecoder !== 'undefined') return new TextDecoder('utf-8', { fatal: false }).decode(b);
+  // React Native's engine has TextEncoder since 0.74, but got TextDecoder only years later.
+  let text = '';
+  let i = b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf ? 3 : 0; // a byte order mark
+  while (i < b.length) {
+    const first = b[i++];
+    let more = first < 0xc2 || first > 0xf4 ? 0 : first < 0xe0 ? 1 : first < 0xf0 ? 2 : 3;
+    let code = first < 0x80 ? first : more ? first & (0x3f >> more) : 0xfffd;
+    // Every further byte is 80 to bf; after these four, the second one has less room.
+    let low = first === 0xe0 ? 0xa0 : first === 0xf0 ? 0x90 : 0x80;
+    let high = first === 0xed ? 0x9f : first === 0xf4 ? 0x8f : 0xbf;
+    for (; more; more--) {
+      if (!(b[i] >= low && b[i] <= high)) {
+        code = 0xfffd;
+        break;
+      }
+      code = (code << 6) | (b[i++] & 0x3f);
+      low = 0x80;
+      high = 0xbf;
+    }
+    text += String.fromCodePoint(code);
+  }
+  return text;
 }
 
 function decodeKey(keyBase64: string): Uint8Array {
@@ -171,7 +194,11 @@ export async function decryptBytes(
   const aadBytes = aad ? utf8Encode(aad) : undefined;
   try {
     return await provider.decrypt(ciphertext, key, aadBytes);
-  } catch (first) {
+  } catch (err) {
+    const first =
+      err instanceof ValidPayError
+        ? err
+        : new ValidPayError('decryption_failed', `The encrypted copy does not open with this key: ${err}`);
     let buf: Uint8Array;
     try {
       buf = base64ToBytes(ciphertext);

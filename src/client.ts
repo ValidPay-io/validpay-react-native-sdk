@@ -849,6 +849,9 @@ async function payloadFromBytes(
   document?: NonNullable<VerifyIntentResult['document']>;
 }> {
   try {
+    // A file is not decoded only to find that it is no JSON: that can take a phone seconds.
+    const first = String.fromCharCode(bytes.find((b) => b > 0x20) ?? 0);
+    if (!/[[{"\-\dtfn\xef]/.test(first)) throw new SyntaxError('This is no JSON');
     return { payload: JSON.parse(utf8Decode(bytes)), payloadKind: 'json' };
   } catch {
     const hasFileMetadata =

@@ -25,7 +25,8 @@ npm install @validpay/react-native-sdk
 ```
 
 It runs on React Native 0.74 and later, with Hermes, the engine React Native
-comes with.
+comes with. Versions before 0.74 have no `TextEncoder`: there your app must
+load one before it loads the SDK.
 
 ## Setup: a crypto backend
 

@@ -24,9 +24,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `@react-native-async-storage/async-storage` package you installed for it).
 - `verifyIntent` can now return a sealed file (`payloadKind: 'document'`):
   handle that case beside the data case.
-- React Native 0.74 is the oldest version the SDK runs on: the signature
-  library it loads needs `TextEncoder`, which React Native's engine, Hermes,
-  has from 0.74 on.
 - Handle `qr_mac_missing` on a seal (revoke that document and seal again)
   and `rail_binding_missing` on a verify (treat the document as not
   genuine).

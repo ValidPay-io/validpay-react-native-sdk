@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `verifyIntent` checks the rail's content binding, accepts the base64url key a
   verify link carries, and returns a sealed file (for example a PDF from the
   dashboard) as `payloadKind: 'document'` with its bytes; 1.4.0 failed on it.
+  A sealed file over 256 KB always comes back that way, also when it holds JSON.
 - `decryptBytes` (and so `verifyIntent`) opens a document sealed on the
   ValidPay dashboard (stored as iv, ciphertext, tag) as well as the kit's own
   order.
@@ -94,6 +95,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A wrong key or a changed document is `ValidPayError('decryption_failed')` with
   every crypto provider. Before, the error of an app's own provider came
   through.
+- A `documentType` that holds half of a character (a lone surrogate) is refused
+  with `invalid_argument` before anything is sent: no kit could open that
+  document again.
 
 ## [1.4.0] - 2026-07-02
 

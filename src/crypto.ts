@@ -61,6 +61,10 @@ const _hasBuffer =
   typeof globalThis !== 'undefined' &&
   typeof (globalThis as { Buffer?: unknown }).Buffer !== 'undefined';
 
+/** So many characters are made at once. One by one is slow for a file of megabytes, and
+ *  an engine takes only so many arguments. */
+const PIECE = 1024;
+
 export function bytesToBase64(bytes: Uint8Array): string {
   if (_hasBuffer) {
     return (globalThis as { Buffer: { from(b: Uint8Array): { toString(enc: string): string } } })
@@ -68,9 +72,9 @@ export function bytesToBase64(bytes: Uint8Array): string {
       .toString('base64');
   }
   // atob/btoa path. btoa requires a binary string.
-  let bin = '';
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  if (typeof btoa === 'function') return btoa(bin);
+  const pieces: string[] = [];
+  for (let i = 0; i < bytes.length; i += PIECE) pieces.push(String.fromCharCode(...bytes.subarray(i, i + PIECE)));
+  if (typeof btoa === 'function') return btoa(pieces.join(''));
   throw new ValidPayError('encoding_unavailable', 'No base64 encoder available');
 }
 
@@ -100,7 +104,8 @@ function utf8Encode(s: string): Uint8Array {
 export function utf8Decode(b: Uint8Array): string {
   if (typeof TextDecoder !== 'undefined') return new TextDecoder('utf-8', { fatal: false }).decode(b);
   // React Native's engine has TextEncoder since 0.74, but got TextDecoder only years later.
-  let text = '';
+  const pieces: string[] = [];
+  let codes: number[] = [];
   let i = b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf ? 3 : 0; // a byte order mark
   while (i < b.length) {
     const first = b[i++];
@@ -118,9 +123,13 @@ export function utf8Decode(b: Uint8Array): string {
       low = 0x80;
       high = 0xbf;
     }
-    text += String.fromCodePoint(code);
+    codes.push(code);
+    if (codes.length === PIECE) {
+      pieces.push(String.fromCodePoint(...codes));
+      codes = [];
+    }
   }
-  return text;
+  return pieces.join('') + String.fromCodePoint(...codes);
 }
 
 function decodeKey(keyBase64: string): Uint8Array {
@@ -229,6 +238,14 @@ export function buildAad(
   validFrom?: string | null,
   validUntil?: string | null,
 ): string {
+  // Half of a character is no text: the API would keep another sign in its place, and
+  // no kit could open the document any more.
+  if (/[\ud800-\udfff]/u.test(documentType)) {
+    throw new ValidPayError(
+      'invalid_argument',
+      'documentType holds half of a character (a lone surrogate): it must be whole text',
+    );
+  }
   return JSON.stringify({
     document_type: documentType,
     valid_from: epochMs(validFrom),

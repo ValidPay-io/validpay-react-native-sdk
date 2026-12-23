@@ -837,6 +837,9 @@ function fromBase64Url(key: string): string {
   return std + '='.repeat((4 - (std.length % 4)) % 4);
 }
 
+/** What the API calls a file is not tried as JSON past this size. */
+const FIELDS_AT_MOST = 256 * 1024;
+
 /** JSON payload, or a sealed FILE (its bytes and a description), told apart
  *  the way the Node kit does: valid JSON is JSON; otherwise the API's file
  *  metadata must be present, or the payload is refused. */
@@ -848,14 +851,15 @@ async function payloadFromBytes(
   payloadKind: 'json' | 'document';
   document?: NonNullable<VerifyIntentResult['document']>;
 }> {
+  const hasFileMetadata =
+    typeof data.file_content_type === 'string' || typeof data.file_size_bytes === 'number';
   try {
     // A file is not decoded only to find that it is no JSON: that can take a phone seconds.
     const first = String.fromCharCode(bytes.find((b) => b > 0x20) ?? 0);
-    if (!/[[{"\-\dtfn\xef]/.test(first)) throw new SyntaxError('This is no JSON');
+    const isTooBig = hasFileMetadata && bytes.length > FIELDS_AT_MOST;
+    if (isTooBig || !/[[{"\-\dtfn\xef]/.test(first)) throw new SyntaxError('This is no JSON');
     return { payload: JSON.parse(utf8Decode(bytes)), payloadKind: 'json' };
   } catch {
-    const hasFileMetadata =
-      typeof data.file_content_type === 'string' || typeof data.file_size_bytes === 'number';
     if (!hasFileMetadata) {
       throw new ValidPayError('invalid_payload', 'Decrypted payload is not valid JSON');
     }

@@ -96,8 +96,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every crypto provider. Before, the error of an app's own provider came
   through.
 - A `documentType` that holds half of a character (a lone surrogate) is refused
-  with `invalid_argument` before anything is sent: no kit could open that
-  document again.
+  with `invalid_argument` before anything is sent, and so is such an
+  `onBehalfOf.ref` or `onBehalfOf.name`. The API could not keep it as it is, and
+  a document whose type is bound into its encryption could not be opened again.
 
 ## [1.4.0] - 2026-07-02
 

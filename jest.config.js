@@ -9,8 +9,4 @@ module.exports = {
     '!src/**/*.d.ts',
   ],
   coverageReporters: ['text', 'lcov'],
-  moduleNameMapper: {
-    '^@react-native-async-storage/async-storage$':
-      '<rootDir>/__tests__/__mocks__/asyncStorage.ts',
-  },
 };

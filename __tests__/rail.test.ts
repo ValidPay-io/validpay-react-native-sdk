@@ -84,3 +84,82 @@ describe('fetchRailPiece', () => {
     await expect(fetchRailPiece(fetchOf(new Error('net')), 'https://rail.test', spki, INTENT)).rejects.toThrow(/reach/i);
   });
 });
+
+describe('rail_binding (ValidPay Command, 12-07): sig_v 2 is required exactly when the API says so', () => {
+  const COMMITMENT = '0123456789abcdef'.repeat(4);
+  const signV2 = (priv: Uint8Array) =>
+    Buffer.from(ed25519.sign(asciiBytes(`keyhalve-rail.v2\n${INTENT}\nkeyhalve\n${PIECE}\n${COMMITMENT}`), priv)).toString('base64');
+  const v1Body = (priv: Uint8Array) => ({ holder: 'keyhalve', piece: PIECE, sig: sign(priv), alg: 'ed25519' });
+  const v2Body = (priv: Uint8Array) => ({ ...v1Body(priv), sig_v: 2, commitment: COMMITMENT, commitment_sig: signV2(priv) });
+  const opts = { expectedCommitmentHex: COMMITMENT, requireBinding: true };
+
+  it('flag + content-bound answer: accepted', async () => {
+    const { priv, spki } = makeKey();
+    await expect(fetchRailPiece(fetchOf(resp(v2Body(priv))), 'https://rail.test', spki, INTENT, opts)).resolves.toBe(PIECE);
+  });
+
+  it('flag + v1-only answer: refused (rail_binding_missing)', async () => {
+    const { priv, spki } = makeKey();
+    await expect(fetchRailPiece(fetchOf(resp(v1Body(priv))), 'https://rail.test', spki, INTENT, opts)).rejects.toMatchObject({
+      code: 'rail_binding_missing',
+    });
+  });
+
+  it('flag + stripped answer (sig_v 2 left, binding fields removed): refused', async () => {
+    const { priv, spki } = makeKey();
+    const body: Record<string, unknown> = v2Body(priv);
+    delete body.commitment;
+    delete body.commitment_sig;
+    await expect(fetchRailPiece(fetchOf(resp(body)), 'https://rail.test', spki, INTENT, opts)).rejects.toMatchObject({
+      code: 'rail_binding_missing',
+    });
+  });
+
+  it('no flag + v1-only answer: still accepted (older documents)', async () => {
+    const { priv, spki } = makeKey();
+    await expect(
+      fetchRailPiece(fetchOf(resp(v1Body(priv))), 'https://rail.test', spki, INTENT, { expectedCommitmentHex: COMMITMENT }),
+    ).resolves.toBe(PIECE);
+  });
+});
+
+describe('rail_binding: verifyIntent passes the API\'s own answer to the rail check', () => {
+  async function verifyWith(railBinding: boolean | undefined): Promise<{ code?: string }> {
+    const { configure } = await import('../src/index');
+    const { NodeCryptoProvider } = await import('./testProvider');
+    const { ValidPayClient } = await import('../src/client');
+    const crypto = await import('../src/crypto');
+    configure({ crypto: new NodeCryptoProvider() });
+    const { priv, spki } = makeKey();
+    const intent: Record<string, unknown> = {
+      intent_id: INTENT,
+      encrypted_payload: await crypto.encrypt('{}', await crypto.generateKey()),
+      status: 'active',
+      end_cell: true,
+    };
+    if (railBinding !== undefined) intent.rail_binding = railBinding;
+    const json = (b: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(b), json: async () => b }) as unknown as Response;
+    const saved = (globalThis as { fetch?: unknown }).fetch;
+    (globalThis as { fetch?: unknown }).fetch = async (url: string) => {
+      if (url.startsWith('https://rail.test')) return resp({ holder: 'keyhalve', piece: PIECE, sig: sign(priv), alg: 'ed25519' });
+      if (url.endsWith('/fragment')) return json({ intent_id: INTENT, end_cell: true, holders: ['platform'], pieces: { platform: KEY } });
+      return json(intent);
+    };
+    try {
+      const c = new ValidPayClient({ apiKey: 'vp_live_test', baseUrl: 'https://api.test', railBaseUrl: 'https://rail.test', railPublicKeySpki: spki });
+      return (await c.verifyIntent(INTENT, KEY, { qrMac: 'AbCd12-_' }).catch((e: unknown) => e)) as { code?: string };
+    } finally {
+      (globalThis as { fetch?: unknown }).fetch = saved;
+    }
+  }
+
+  it('rail_binding: true + a v1-only rail answer -> rail_binding_missing', async () => {
+    expect((await verifyWith(true)).code).toBe('rail_binding_missing');
+  });
+
+  it('no rail_binding -> the v1 answer passes the rail check (it then fails later, at decryption, with these test keys)', async () => {
+    for (const flag of [false, undefined]) {
+      expect((await verifyWith(flag)).code).not.toBe('rail_binding_missing');
+    }
+  });
+});

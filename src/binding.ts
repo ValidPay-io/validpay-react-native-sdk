@@ -5,7 +5,7 @@ const HASH_SIZE = 8;
 const PIXELS = HASH_SIZE * HASH_SIZE; // 64
 
 /**
- * Compute a perceptual hash of a binding-zone image (Patent G).
+ * Compute a perceptual hash of a binding-zone image.
  *
  * Input is a Uint8Array of grayscale pixel values in row-major order. The
  * SDK supports two shapes:

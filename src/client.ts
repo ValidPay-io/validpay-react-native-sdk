@@ -8,6 +8,7 @@ import {
   decryptBytes,
   decryptFields,
   checkedCryptoProvider,
+  requireWholeText,
   utf8Decode,
   encrypt,
   encryptFields,
@@ -171,6 +172,8 @@ export class ValidPayClient {
     if (!documentType) {
       throw new ValidPayError('invalid_argument', 'documentType is required');
     }
+    // (Two of a platform's customers could become one.)
+    for (const field of ['ref', 'name'] as const) requireWholeText(`onBehalfOf.${field}`, opts.onBehalfOf?.[field] ?? '');
     validateTimeLock(opts.validFrom, opts.validUntil);
 
     const holders = opts.holders ?? ['keyhalve', 'platform'];

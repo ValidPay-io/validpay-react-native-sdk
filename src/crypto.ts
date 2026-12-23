@@ -53,8 +53,8 @@ function getCryptoProvider(): CryptoProvider {
 // ---------------------------------------------------------------------------
 // Base64 helpers — use a runtime-detected encoder/decoder so the SDK works
 // in React Native (Buffer present in some setups, atob/btoa in others) and
-// in plain Node (Buffer always available). Falls back to a manual encoder
-// only as a last resort.
+// in plain Node (Buffer always available). An engine that has neither is told
+// so (`encoding_unavailable`).
 // ---------------------------------------------------------------------------
 
 const _hasBuffer =
@@ -227,6 +227,17 @@ export async function decryptBytes(
   }
 }
 
+/** Half of a character (a lone surrogate) is no text: the API would keep another sign
+ *  in its place. */
+export function requireWholeText(name: string, text: string): void {
+  if (/[\ud800-\udfff]/u.test(text)) {
+    throw new ValidPayError(
+      'invalid_argument',
+      `${name} holds half of a character (a lone surrogate): it must be whole text`,
+    );
+  }
+}
+
 /**
  * Canonical AAD for AES-GCM metadata binding (Prompt 097 M-5). MUST be
  * byte-identical to the other SDKs and the website verifier: fixed key order,
@@ -238,14 +249,8 @@ export function buildAad(
   validFrom?: string | null,
   validUntil?: string | null,
 ): string {
-  // Half of a character is no text: the API would keep another sign in its place, and
-  // no kit could open the document any more.
-  if (/[\ud800-\udfff]/u.test(documentType)) {
-    throw new ValidPayError(
-      'invalid_argument',
-      'documentType holds half of a character (a lone surrogate): it must be whole text',
-    );
-  }
+  // (With half of a character in it no kit could open the document any more.)
+  requireWholeText('documentType', documentType);
   return JSON.stringify({
     document_type: documentType,
     valid_from: epochMs(validFrom),

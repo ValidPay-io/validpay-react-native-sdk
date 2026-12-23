@@ -75,25 +75,44 @@ describe.each([
   });
 
   // The API would keep U+FFFD in its place, and no kit could open the document.
-  test('refuses half of a character in the type, and sends nothing', async () => {
+  test('refuses half of a character in the type, or in whom a platform seals for, and sends nothing', async () => {
     const fetch = jest.fn();
     Object.assign(globalThis, { fetch });
     const client = new ValidPayClient({ apiKey: 'k', baseUrl: 'https://api.test' });
-    for (const type of ['permit \ud83d', '\ude00 permit', '\ude00\ud83d']) {
-      await expect(client.createIntent(type, { n: 1 })).rejects.toMatchObject({ code: 'invalid_argument' });
+    const refused = (name: string) => ({
+      code: 'invalid_argument',
+      message: `${name} holds half of a character (a lone surrogate): it must be whole text`,
+    });
+    for (const half of ['permit \ud83d', '\ude00 permit', '\ude00\ud83d']) {
+      await expect(client.createIntent(half, { n: 1 })).rejects.toMatchObject(refused('documentType'));
+      for (const field of ['ref', 'name']) {
+        const onBehalfOf = { ref: 'cust_42', name: 'Smith', [field]: half };
+        await expect(client.createIntent('permit', { n: 1 }, { onBehalfOf })).rejects.toMatchObject(refused(`onBehalfOf.${field}`));
+      }
     }
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  test('a sign that is made of two halves is whole text: it seals', async () => {
+    const sealed = JSON.stringify({ retrieval_id: 'vp_1', qr_mac: 'Abc123_-' });
+    for (const text of ['permit \u{1f600}', '\u{20bb7} permit']) {
+      const fetch = jest.fn(async (_url: string, _init: { body: string }) => ({ status: 201, ok: true, text: async () => sealed }));
+      Object.assign(globalThis, { fetch });
+      const onBehalfOf = { ref: text, name: text };
+      await new ValidPayClient({ apiKey: 'k', baseUrl: 'https://api.test' }).createIntent(text, { n: 1 }, { onBehalfOf });
+      expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ document_type: text, on_behalf_of: onBehalfOf });
+    }
+  });
+
   test('tells a sealed file from fields, and a wrong key', async () => {
     const key = await kit.generateKey();
-    const verify = async (text: Uint8Array, withKey = key, isFile = true) => {
+    const verify = async (text: Uint8Array, withKey = key, file: object = { file_content_type: 'application/pdf' }) => {
       const answer = {
         intent_id: 'vp_1',
         status: 'active',
         encryption_version: 2,
         document_type: 'Façade permit',
-        ...(isFile && { file_content_type: 'application/pdf' }),
+        ...file,
         encrypted_payload: await provider.encrypt(text, bytesOf(key), utf8(kit.buildAad('Façade permit'))),
       };
       (globalThis as { fetch?: unknown }).fetch = async () => ({ status: 200, ok: true, text: async () => JSON.stringify(answer) });
@@ -118,7 +137,17 @@ describe.each([
     }
     for (const spy of decoded) expect(spy).not.toHaveBeenCalled(); // it can be many megabytes
     expect((await verify(Uint8Array.of(0x7b, 0xff, 0x7d))).payloadKind).toBe('document');
-    expect(await verify(big, key, false)).toMatchObject({ payloadKind: 'json', payload: { text } });
+    expect(await verify(big, key, {})).toMatchObject({ payloadKind: 'json', payload: { text } });
+
+    // Whichever of the two the API sends makes it a file. Up to 256 KB it can still be fields.
+    const most = utf8(JSON.stringify({ text: 'a'.repeat(256 * 1024 - '{"text":""}'.length) }));
+    expect(most).toHaveLength(256 * 1024);
+    for (const file of [{ file_content_type: 'application/pdf' }, { file_size_bytes: 1 }]) {
+      expect((await verify(most, key, file)).payloadKind).toBe('json');
+      expect((await verify(Uint8Array.from([0x20, ...most]), key, file)).payloadKind).toBe('document');
+      expect((await verify(pdf, key, file)).payloadKind).toBe('document');
+    }
+    await expect(verify(pdf, key, {})).rejects.toMatchObject({ code: 'invalid_payload' });
 
     await expect(verify(fields, await kit.generateKey())).rejects.toMatchObject({
       name: 'ValidPayError',
